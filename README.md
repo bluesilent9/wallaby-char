@@ -1,2 +1,3 @@
-# wallaby-char
-Open-source anatomy-based 3D character builder for Linux. Configure anatomy, skin, hair and motion; export rigged Blender scenes.
+# Wallaby Char
+
+The first stable release has not been published. The [Development branch](https://github.com/bluesilent9/wallaby-char/tree/Development) contains the active Linux character builder, source and development builds.
