@@ -1,6 +1,6 @@
 # Wallaby Char
 
-Current development release: **0.2.24**. [Development DEB](https://github.com/bluesilent9/wallaby-char/raw/refs/heads/Development/dist/wallaby-char_0.2.24_all.deb).
+Current development release: **0.2.25**. [Development DEB](https://github.com/bluesilent9/wallaby-char/raw/refs/heads/Development/dist/wallaby-char_0.2.25_all.deb).
 
 Development builds are published on `Development`. The `Stable` branch is reserved for stable releases.
 
@@ -121,7 +121,7 @@ Blender export.
 The Eyes stage starts with a randomly chosen natural preset and a flat
 preview atlas. Select a preset, or enable All colours to control hue,
 saturation and brightness. Generate Eyes builds the detailed iris, pupil and
-sclera atlas with stromal scattering and spatial pigment variation. Eye,
+sclera atlas with stromal scattering and character-specific seeded pigment variation. The preset icons use detailed example iris textures. Eye,
 mouth and nail regions use anatomical surface labels and retain their
 appearance through skin baking and movement. The eye atlas is packed in
 Blender export. The viewport gear opens the same persistent render settings

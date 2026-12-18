@@ -54,9 +54,9 @@ def material_coordinates(model):
     return coordinates
 
 
-def eye_atlas(key, detailed=False, custom=None):
+def eye_atlas(key, detailed=False, custom=None, seed=42, size=None):
     """RGBA sRGB texture projected onto the fitted eyeball's frontal plane."""
-    size=512 if detailed else 128
+    size=size or (512 if detailed else 128)
     t=(np.arange(size,dtype=np.float32)+.5)/size-.5
     x,y=np.meshgrid(t,t)
     radius=np.hypot(x,y)/.225
@@ -70,7 +70,7 @@ def eye_atlas(key, detailed=False, custom=None):
     rgb[iris_mask]=iris
     rgb[pupil_mask]=(.025,.022,.021)
     if detailed:
-        rng=np.random.default_rng(42)
+        rng=np.random.default_rng(seed)
         # Sample stochastic polar fields, giving the stromal fibres
         # long radial coherence but different widths, colours and branches.
         angular=(theta+np.pi)/(2*np.pi)*512
@@ -93,6 +93,13 @@ def eye_atlas(key, detailed=False, custom=None):
                       +.16*collarette-.51*limbus-crypts,.29,1.48)
         if custom is None:
             scatter,melanin,outer,inner=NATURAL_IRIS[key]
+            # Slightly vary overall pigment concentration and scattering
+            # within the selected natural category for each character.
+            variation=rng.uniform(-.045,.045)
+            outer=np.clip(outer+variation,0,1)
+            inner=np.clip(inner+variation,0,1)
+            scatter=np.asarray(scatter)*rng.uniform(.95,1.05)
+            melanin=np.asarray(melanin)*rng.uniform(.94,1.06)
             # Warm pigment is concentrated around the pupil with irregular
             # radial extensions into the lower-pigment peripheral stroma.
             fade=np.clip((.83-radius+.055*coarse+.035*medium)/.42,0,1)

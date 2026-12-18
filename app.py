@@ -699,7 +699,7 @@ class Builder(Gtk.Window):
         grid=Gtk.Grid(column_spacing=6,row_spacing=6,column_homogeneous=True)
         self.eye_buttons={}
         group=None
-        for index,(key,(title,colour)) in enumerate(EYE_COLOURS.items()):
+        for index,(key,(title,_colour)) in enumerate(EYE_COLOURS.items()):
             button=Gtk.RadioButton.new_from_widget(group)
             if group is None:
                 group=button
@@ -707,7 +707,11 @@ class Builder(Gtk.Window):
             button.get_style_context().add_class('motion-tile')
             tile=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=4)
             icon=Gtk.DrawingArea(height_request=62)
-            icon.connect('draw',self.draw_eye_icon,colour)
+            atlas=eye_atlas(key,True,size=128)
+            cropped=np.ascontiguousarray(atlas[13:115,13:115])
+            pixbuf=GdkPixbuf.Pixbuf.new_from_bytes(GLib.Bytes.new(cropped.tobytes()),
+                GdkPixbuf.Colorspace.RGB,True,8,102,102,102*4)
+            icon.connect('draw',self.draw_eye_icon,pixbuf.scale_simple(46,46,GdkPixbuf.InterpType.BILINEAR))
             tile.pack_start(icon,False,False,0)
             tile.pack_start(Gtk.Label(label=title),False,False,0)
             button.add(tile)
@@ -741,10 +745,10 @@ class Builder(Gtk.Window):
         return box
 
     @staticmethod
-    def draw_eye_icon(widget,cr,colour):
+    def draw_eye_icon(widget,cr,pixbuf):
         cr.translate(widget.get_allocated_width()/2,31)
         cr.set_line_width(2)
-        if colour is None:
+        if pixbuf is None:
             cr.set_source_rgb(.82,.91,.96)
             cr.arc(0,0,19,0,2*np.pi)
             cr.stroke()
@@ -752,16 +756,13 @@ class Builder(Gtk.Window):
             cr.line_to(13,13)
             cr.stroke()
         else:
-            cr.set_source_rgb(.96,.94,.91)
+            cr.save()
             cr.arc(0,0,23,0,2*np.pi)
-            cr.fill()
-            cr.set_source_rgb(*colour)
-            cr.arc(0,0,13,0,2*np.pi)
-            cr.fill()
-            cr.set_source_rgb(.025,.025,.025)
-            cr.arc(0,0,5,0,2*np.pi)
-            cr.fill()
-            cr.set_source_rgb(1,1,1)
+            cr.clip()
+            Gdk.cairo_set_source_pixbuf(cr,pixbuf,-23,-23)
+            cr.paint()
+            cr.restore()
+            cr.set_source_rgba(1,1,1,.85)
             cr.arc(-3,-5,2,0,2*np.pi)
             cr.fill()
         return False
@@ -836,7 +837,7 @@ class Builder(Gtk.Window):
         self.set_status(10,'Generating iris, sclera and pupil')
         def worker():
             try:
-                atlas=eye_atlas(key,True,custom=custom)
+                atlas=eye_atlas(key,True,custom=custom,seed=model.eye_seed)
                 GLib.idle_add(self.eyes_complete,job,model,atlas,None)
             except Exception as error:
                 GLib.idle_add(self.eyes_complete,job,model,None,str(error))
@@ -2200,6 +2201,7 @@ class Builder(Gtk.Window):
                     model.material_coordinates=material_coordinates(model)
                     model.skin=complexion(model,config,natural_colour(DEFAULT_TONE),0,())
                     model.initial_eye=random.choice(tuple(EYE_COLOURS))
+                    model.eye_seed=random.getrandbits(64)
                     model.initial_eye_atlas=eye_atlas(model.initial_eye)
                     GLib.idle_add(self.show_initial_surface,token,model)
                     token.wait(.02)
