@@ -1,0 +1,80 @@
+{
+  "id": "203a94c7e5b6420fad2bdc67a331324a",
+  "name": "Bald",
+  "tags": [
+    "none",
+    "shaved",
+    "no",
+    "hair"
+  ],
+  "version": 2,
+  "format_version": 2,
+  "sexes": [
+    "female",
+    "male"
+  ],
+  "content": {
+    "recipe": "bald",
+    "scalp_density": 0.0,
+    "part_offset": null,
+    "part_width": 0.032,
+    "property": {
+      "key": "stubble",
+      "label": "Scalp stubble",
+      "default": 0
+    },
+    "icon": [],
+    "adjust_icon": [
+      [
+        15,
+        51,
+        24,
+        51,
+        40,
+        51,
+        53,
+        51
+      ],
+      [
+        20,
+        47,
+        18,
+        48,
+        16,
+        49,
+        15,
+        51
+      ],
+      [
+        15,
+        51,
+        16,
+        53,
+        18,
+        54,
+        20,
+        55
+      ],
+      [
+        48,
+        47,
+        50,
+        48,
+        52,
+        49,
+        53,
+        51
+      ],
+      [
+        53,
+        51,
+        52,
+        53,
+        50,
+        54,
+        48,
+        55
+      ]
+    ]
+  }
+}

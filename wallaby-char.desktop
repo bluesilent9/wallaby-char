@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=Wallaby Char
+Comment=Configure, preview, and export a rigged character
+Exec=wallaby-char
+Icon=wallaby-char
+Terminal=false
+Type=Application
+Categories=Graphics;3DGraphics;
+StartupNotify=true

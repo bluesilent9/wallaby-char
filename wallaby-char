@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+launcher_dir=$(CDPATH= cd -- "$(dirname -- "$(readlink -f -- "$0")")" && pwd)
+exec /usr/bin/python3 "$launcher_dir/../lib/wallaby-char/app.py" "$@"
