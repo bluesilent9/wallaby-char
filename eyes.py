@@ -13,6 +13,20 @@ COLOURS = {
 }
 
 
+# Stromal scattering colour, warm melanin colour, peripheral pigment fraction,
+# central pigment fraction. These are artistic sRGB approximations of measured
+# iris colour categories, with overlapping neutral and brown colour components.
+NATURAL_IRIS = {
+    'brown': ((.43,.37,.29),(.29,.18,.105),.69,.93),
+    'hazel': ((.47,.49,.37),(.45,.29,.12),.43,.85),
+    'amber': ((.55,.49,.32),(.53,.33,.13),.67,.90),
+    'green': ((.43,.55,.46),(.43,.34,.17),.25,.63),
+    'blue': ((.41,.49,.56),(.37,.31,.24),.09,.25),
+    'grey': ((.47,.50,.51),(.40,.37,.30),.14,.29),
+    'dark': ((.29,.26,.23),(.135,.083,.049),.83,.97),
+}
+
+
 def material_coordinates(model):
     vertices,faces,*_=model
     regions=model.material_regions
@@ -40,7 +54,7 @@ def material_coordinates(model):
     return coordinates
 
 
-def eye_atlas(key, detailed=False):
+def eye_atlas(key, detailed=False, custom=None):
     """RGBA sRGB texture projected onto the fitted eyeball's frontal plane."""
     size=512 if detailed else 128
     t=(np.arange(size,dtype=np.float32)+.5)/size-.5
@@ -48,7 +62,7 @@ def eye_atlas(key, detailed=False):
     radius=np.hypot(x,y)/.225
     theta=np.arctan2(y,x)
     pupil=.30
-    iris=np.array(COLOURS[key][1])
+    iris=np.array(COLOURS[key][1] if custom is None else custom)
     sclera=np.array((.96,.944,.91))
     rgb=np.broadcast_to(sclera,(size,size,3)).copy()
     iris_mask=radius<=1.
@@ -77,8 +91,19 @@ def eye_atlas(key, detailed=False):
         crypts=np.clip((knots-.75)*.13,0,.23)*np.exp(-((radius-.48)/.19)**2)
         shade=np.clip(1.+.14*coarse+.12*fine+.11*medium+.08*furrows
                       +.16*collarette-.51*limbus-crypts,.29,1.48)
-        pigment=np.clip(.14*collarette+.035*coarse+.025*medium,0,.22)
-        rgb[iris_mask]=(iris*shade[iris_mask,None]+pigment[iris_mask,None]*np.array((.58,.30,.08)))
+        if custom is None:
+            scatter,melanin,outer,inner=NATURAL_IRIS[key]
+            # Warm pigment is concentrated around the pupil with irregular
+            # radial extensions into the lower-pigment peripheral stroma.
+            fade=np.clip((.83-radius+.055*coarse+.035*medium)/.42,0,1)
+            fraction=np.clip(outer+(inner-outer)*fade+.055*coarse+.036*medium,0,1)
+            fraction=fraction[:,:,None]
+            chroma=(1-fraction)*np.asarray(scatter)+fraction*np.asarray(melanin)
+            pigment=np.clip(.055*collarette+.012*knots,0,.08)
+            chroma+=pigment[:,:,None]*np.array((.62,.32,.06))
+        else:
+            chroma=iris[None,None,:]*(1+.055*coarse[:,:,None])
+        rgb[iris_mask]=chroma[iris_mask]*shade[iris_mask,None]
         # Scattered, branching superficial vessels fade before the limbus.
         # The sclera retains its slight warm tint and local mottling.
         edge=np.clip((radius-1.)/1.4,0,1)

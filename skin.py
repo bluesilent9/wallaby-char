@@ -131,11 +131,11 @@ def complexion(model,config,colour,freckles,stamps,detail=False,progress=None,ca
             report(40+int(20*(index+1)/max(1,len(stamps))),'Applying painted skin features')
     special=getattr(model,'material_coordinates',None)
     if special is not None:
-        selected=special[:,2]>0
+        selected=special[:,2]==1
         colour_map[selected]=linear_colour(1.-np.asarray(colour))
         roughness[selected]=.48
         if detail and feature_mask is not None:
-            feature_mask[selected]=0.
+            feature_mask[special[:,2]>0]=0.
     result=np.ascontiguousarray(np.column_stack((np.clip(colour_map,0,1),
                                                   np.clip(roughness,.25,.78))),dtype='f4')
     report(65,'Preparing skin material')

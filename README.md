@@ -1,6 +1,6 @@
 # Wallaby Char
 
-Current development release: **0.2.23**. [Development DEB](https://github.com/bluesilent9/wallaby-char/raw/refs/heads/Development/dist/wallaby-char_0.2.23_all.deb).
+Current development release: **0.2.24**. [Development DEB](https://github.com/bluesilent9/wallaby-char/raw/refs/heads/Development/dist/wallaby-char_0.2.24_all.deb).
 
 Development builds are published on `Development`. The `Stable` branch is reserved for stable releases.
 
@@ -118,36 +118,43 @@ Blender export.
 
 ## Eyes
 
-The Eyes stage provides common iris colours, a solid inverted complexion
-placeholder, and Generate Eyes for a separate procedural iris, pupil and sclera
-atlas. Eye, mouth and nail regions use anatomical surface labels from the source
-mesh and retain their appearance through skin baking and movement. The eye atlas
-is packed in Blender export. The viewport gear opens the same persistent render
-settings as the main menu.
+The Eyes stage starts with a randomly chosen natural preset and a flat
+preview atlas. Select a preset, or enable All colours to control hue,
+saturation and brightness. Generate Eyes builds the detailed iris, pupil and
+sclera atlas with stromal scattering and spatial pigment variation. Eye,
+mouth and nail regions use anatomical surface labels and retain their
+appearance through skin baking and movement. The eye atlas is packed in
+Blender export. The viewport gear opens the same persistent render settings
+as the main menu.
 
 The skin freckle distribution follows [DermNet's description of ephelides](https://dermnetnz.org/topics/ephelis)
 and [the clinical review of sun-induced freckles](https://onlinelibrary.wiley.com/doi/10.1111/pcmr.12232).
-Iris detail follows the [anterior iris anatomy described by EyeWiki](https://eyewiki.aao.org/Basic_Histology_of_the_Eye_and_Accessory_Structures).
+Iris colour and detail follow [iris pigmentation and stromal scattering research](https://pmc.ncbi.nlm.nih.gov/articles/PMC3259577/) and the [iris colour classification review](https://pmc.ncbi.nlm.nih.gov/articles/PMC5729215/). The presets approximate natural iris appearance with procedural colour mixtures.
 
 ## Hair
 
-Build Anatomy to map scalp roots on the fitted head and beard roots on the
-male face. Stage 3 unlocks with the full-length groom hidden. Show hair
-displays it. Open Hairstyles to browse 20 female styles or five male
-styles. Search by style name or tag. Selecting a tile previews it. The
-picker clears its filter on reopening and lists the selected style first.
-Bald switches to a bare scalp bake. Tied styles include a translucent elastic preview.
-Hover a style tile to see its name, tags, ID and versions. With a style
-applied, hold the right mouse button on its selected tile to
-adjust its single property. Drag left or right while the red guide preview
-updates. Release to save the value and rebuild the groom.
+Anatomy maps scalp roots on the fitted head and male facial growth regions.
+Stage 3 starts with Not set and a randomly chosen natural hair colour. Open
+Hairstyles to browse 20 female styles or five male styles plus Not set.
+Search by name or tag. Selecting a tile produces a simple translucent,
+coloured guide preview. Generate settles the chosen style and bakes its
+material, while Close discards changes. The picker clears its filter and
+lists the selected style first on reopening. Bald allows scalp stubble.
+Tied styles include a translucent elastic preview.
 
-Selecting a cut settles the guide strands, then automatically bakes a strand
-atlas for pigment, roughness and coverage and a separate scalp texture.
-Progress appears in the main progress bar. The scalp texture is projected onto
-the fitted head using its own coordinates, while free fibres follow the guides.
-The chosen colour tints both bakes. Custom colours exposes hue, saturation and
-brightness controls. The texture channels can be reused when the colour changes.
+Hover a style tile to see its name, tags, ID, versions and adjustable property.
+Hold the right mouse button over the selected tile and drag horizontally
+to adjust that property. Release to retain the draft value. Generate commits
+the style and value.
+
+Hair Colour unlocks after a hairstyle has been generated. Its natural palette
+and optional custom hue, saturation and brightness controls update the
+translucent guide preview. Generate bakes the strand pigment, roughness and
+coverage and separate scalp texture for the chosen colour. Close restores the
+previous style and colour. The editing preview uses Simple View. Static poses
+return to the selected renderer after generation, and motion resumes in
+Simple View when its frame cache is ready.
+
 Loose styles distribute their guides across the nape and sides. Tied hair retains the band’s exit direction over a short span before gravity takes over. Gravity, bend retention and length constraints act on the guides. Roots
 follow the skinned head, and local collision planes follow the posed skin.
 Walk and run preview cache the groom animation within the preview memory cap.

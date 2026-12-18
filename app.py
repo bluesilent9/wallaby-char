@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, replace
 from pathlib import Path
 import json
+import random
 import shutil
 import subprocess
 import tempfile
@@ -21,7 +22,7 @@ from gi.repository import Gtk, Gdk, GdkPixbuf, GLib
 import numpy as np
 from engine import ASSETS, Config, LIMITS, PALETTE, PROFILES, draft_skeleton, feasible, generate, masses
 from viewport import Viewport, vertex_data, brush_hit, brush_ring
-from hair import DEFAULT_COLOUR, Groom, HairFinish, ScalpBake, SkinContact, draw_style_icon, growth_map, hair_colour, styles, BUILTIN_STYLES
+from hair import DEFAULT_COLOUR, Groom, HairFinish, ScalpBake, SkinContact, draw_style_icon, growth_map, hair_colour, styles, scalp_region, BUILTIN_STYLES
 from skin import DEFAULT_TONE, FEATURES, Stamp, natural_colour, complexion, bake_skin, preview_tile
 from eyes import COLOURS as EYE_COLOURS, material_coordinates, eye_atlas
 from colorsys import rgb_to_hsv, hsv_to_rgb
@@ -90,6 +91,8 @@ button.menu-tile, button.menu-tile:hover, button.menu-tile:active {
 button.menu-tile label { color:#bbc1c6; font-size:19px; font-weight:bold; padding-top:12px; }
 button.menu-tile:hover label, button.menu-tile:focus label { color:#fff; }
 popover.render-settings { background:#1b2530; }
+tooltip, tooltip.background { background:#23303f; background-image:none; color:#e4ecf4; border:1px solid #45556a; }
+tooltip label { color:#e4ecf4; background:transparent; }
 
 """
 
@@ -142,10 +145,18 @@ class Builder(Gtk.Window):
         self.hair_adjust_idle=None
         self.hair_executor=ThreadPoolExecutor(max_workers=1,thread_name_prefix='Wallaby hair')
         self.hair_colour=hair_colour(DEFAULT_COLOUR)
+        self.hair_colour_state=(False,DEFAULT_COLOUR,75,65)
+        self.hair_colour_lock=False
+        self.hair_colour_menu=False
+        self.hair_preview_active=False
+        self.hair_applied=None
+        self.hair_draft_value=None
+        self.hair_applied_value=None
         self.groom=None
         self.hair_layers=[]
         self.eye_job=None
         self.eye_choice=None
+        self.eye_colour_lock=False
         self.eye_image=None
         self.eye_generated=False
         self.skin_job=None
@@ -235,7 +246,6 @@ class Builder(Gtk.Window):
         self.distribution_kind=None
         self.distribution_config=None
         self.hair_selected=None
-        self.bare_scalp=None
         self.sidebar_geometry=self.load_sidebar_geometry()
         self.sidebar_drag=None
         self.sidebar_layout_pending=False
@@ -244,37 +254,36 @@ class Builder(Gtk.Window):
         anatomy_body=Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.hair_panel=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=9)
         self.hair_panel.get_style_context().add_class('panel')
-        self.hair_visibility=Gtk.CheckButton(label='Show hair')
-        self.hair_visibility.connect('toggled',self.change_hair)
-        self.hair_panel.pack_start(self.hair_visibility,False,False,0)
-        self.hair_panel.pack_start(self.label('Hair colour','section'),False,False,0)
+        colour_panel=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=8,border_width=12)
+        colour_panel.pack_start(self.editor_actions(lambda:self.close_hair_colour(True),
+                                                   lambda:self.close_hair_colour(False),'Generate'),False,False,0)
+        colour_panel.pack_start(self.label('Hair colour','section'),False,False,0)
         self.hair_tone=Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL,0,7,.01)
         self.hair_tone.set_draw_value(False)
         self.hair_tone.set_value(DEFAULT_COLOUR)
-        self.hair_panel.pack_start(self.hair_tone,False,False,0)
+        colour_panel.pack_start(self.hair_tone,False,False,0)
         self.hair_swatch=Gtk.DrawingArea(height_request=12)
         self.hair_swatch.connect('draw',self.draw_hair_swatch)
-        self.hair_panel.pack_start(self.hair_swatch,False,False,0)
+        colour_panel.pack_start(self.hair_swatch,False,False,0)
         self.hair_custom=Gtk.CheckButton(label='Custom colours')
-        self.hair_panel.pack_start(self.hair_custom,False,False,0)
+        colour_panel.pack_start(self.hair_custom,False,False,0)
         self.hair_channels=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=3,no_show_all=True)
         self.hair_saturation=self.hair_channel('Saturation',75)
         self.hair_value=self.hair_channel('Brightness',65)
-        self.hair_panel.pack_start(self.hair_channels,False,False,0)
+        colour_panel.pack_start(self.hair_channels,False,False,0)
         self.hair_tone.connect('value-changed',self.update_hair_colour)
         self.hair_tone.connect('scroll-event',self.scroll_sidebar)
         self.hair_custom.connect('toggled',self.change_hair_palette)
-        progress=Gtk.Box(spacing=6)
-        self.hair_spinner=Gtk.Spinner()
-        self.hair_status=self.label('','muted')
-        progress.pack_start(self.hair_spinner,False,False,0)
-        progress.pack_start(self.hair_status,True,True,0)
-        self.hair_panel.pack_start(progress,False,False,0)
+        self.sidebar_stack.add_named(colour_panel,'hair-colour')
         self.hair_picker=Gtk.Button(label='Hairstyles')
         self.hair_picker.connect('clicked',self.open_hairstyles)
         self.hair_panel.pack_start(self.hair_picker,False,False,0)
+        self.hair_colour_picker=Gtk.Button(label='Hair Colour')
+        self.hair_colour_picker.set_sensitive(False)
+        self.hair_colour_picker.connect('clicked',self.open_hair_colour)
+        self.hair_panel.pack_start(self.hair_colour_picker,False,False,0)
         picker=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=8,border_width=12)
-        buttons=self.editor_actions(lambda:self.close_hairstyles(True),lambda:self.close_hairstyles(False))
+        buttons=self.editor_actions(lambda:self.close_hairstyles(True),lambda:self.close_hairstyles(False),'Generate')
         picker.pack_start(buttons,False,False,0)
         self.hair_filter=Gtk.SearchEntry(placeholder_text='Filter hairstyles')
         self.hair_filter.connect('changed',lambda *_:self.populate_hairstyles())
@@ -533,6 +542,8 @@ class Builder(Gtk.Window):
         if self.busy or (self.job and self.job['mode']=='export'):
             return
         self.finish_hair_adjustment(False)
+        self.close_hairstyles(False)
+        self.close_hair_colour(False)
         self.paint_buttons[None].set_active(True)
         self.leave_brush()
         self.close_distribution(False)
@@ -688,7 +699,7 @@ class Builder(Gtk.Window):
         grid=Gtk.Grid(column_spacing=6,row_spacing=6,column_homogeneous=True)
         self.eye_buttons={}
         group=None
-        for index,(key,(title,colour)) in enumerate(((None,('Unset',None)),*EYE_COLOURS.items())):
+        for index,(key,(title,colour)) in enumerate(EYE_COLOURS.items()):
             button=Gtk.RadioButton.new_from_widget(group)
             if group is None:
                 group=button
@@ -704,6 +715,24 @@ class Builder(Gtk.Window):
             grid.attach(button,index%2,index//2,1,1)
             self.eye_buttons[key]=button
         box.pack_start(grid,False,False,0)
+        self.eye_grid=grid
+        self.eye_custom=Gtk.CheckButton(label='All colours')
+        self.eye_custom.connect('toggled',self.change_eye_palette)
+        box.pack_start(self.eye_custom,False,False,0)
+        self.eye_channels=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=4,no_show_all=True)
+        for name,attribute,maximum,value in (('Hue','eye_hue',360,0),('Saturation','eye_saturation',100,50),('Brightness','eye_value',100,50)):
+            self.eye_channels.pack_start(self.label(name,'muted'),False,False,0)
+            slider=Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL,0,maximum,1)
+            slider.set_value(value)
+            slider.set_draw_value(False)
+            slider.connect('value-changed',self.change_eye_colour)
+            slider.connect('scroll-event',self.scroll_sidebar)
+            self.eye_channels.pack_start(slider,False,False,0)
+            setattr(self,attribute,slider)
+        self.eye_swatch=Gtk.DrawingArea(height_request=18)
+        self.eye_swatch.connect('draw',self.draw_eye_swatch)
+        self.eye_channels.pack_start(self.eye_swatch,False,False,0)
+        box.pack_start(self.eye_channels,False,False,0)
         self.generate_eyes_button=Gtk.Button(label='Generate eyes')
         self.generate_eyes_button.get_style_context().add_class('suggested-action')
         self.generate_eyes_button.set_sensitive(False)
@@ -743,14 +772,51 @@ class Builder(Gtk.Window):
             self.eye_job=None
             self.generate_eyes_button.set_sensitive(self.eye_choice is not None)
 
+    def chosen_eye_colour(self):
+        if self.eye_custom.get_active():
+            return hsv_to_rgb(self.eye_hue.get_value()/360,self.eye_saturation.get_value()/100,
+                              self.eye_value.get_value()/100)
+        return EYE_COLOURS[self.eye_choice][1] if self.eye_choice else EYE_COLOURS['brown'][1]
+
+    def draw_eye_swatch(self,_widget,context):
+        context.set_source_rgb(*self.chosen_eye_colour())
+        context.paint()
+        return False
+
+    def change_eye_palette(self,button):
+        if self.eye_colour_lock:
+            return
+        self.eye_colour_lock=True
+        custom=button.get_active()
+        self.eye_grid.set_sensitive(not custom)
+        if custom:
+            hue,saturation,value=rgb_to_hsv(*EYE_COLOURS[self.eye_choice][1])
+            self.eye_hue.set_value(hue*360)
+            self.eye_saturation.set_value(saturation*100)
+            self.eye_value.set_value(value*100)
+            self.eye_channels.set_no_show_all(False)
+            self.eye_channels.show_all()
+        else:
+            self.eye_channels.hide()
+            self.eye_channels.set_no_show_all(True)
+        self.eye_colour_lock=False
+        self.change_eye_colour(button)
+
     def select_eyes(self,button,key):
-        if not button.get_active() or self.model is None:
+        if not button.get_active() or self.model is None or self.eye_colour_lock:
+            return
+        self.eye_choice=key
+        self.change_eye_colour(button)
+
+    def change_eye_colour(self,_widget):
+        if self.eye_colour_lock or self.model is None or self.eye_choice is None:
             return
         self.cancel_eyes()
-        self.eye_choice=key
         self.eye_generated=False
-        self.eye_image=eye_atlas(key) if key is not None else None
-        self.generate_eyes_button.set_sensitive(key is not None)
+        custom=self.chosen_eye_colour() if self.eye_custom.get_active() else None
+        self.eye_image=eye_atlas(self.eye_choice,custom=custom)
+        self.eye_swatch.queue_draw()
+        self.generate_eyes_button.set_sensitive(True)
         self.invalidate_preview()
         self.update_surface_material()
         self.stack.set_visible_child_name('gl')
@@ -763,13 +829,14 @@ class Builder(Gtk.Window):
         job=threading.Event()
         self.eye_job=job
         model,key=self.model,self.eye_choice
+        custom=self.chosen_eye_colour() if self.eye_custom.get_active() else None
         self.generate_eyes_button.set_sensitive(False)
         self.export.set_sensitive(False)
         self.invalidate_preview()
         self.set_status(10,'Generating iris, sclera and pupil')
         def worker():
             try:
-                atlas=eye_atlas(key,True)
+                atlas=eye_atlas(key,True,custom=custom)
                 GLib.idle_add(self.eyes_complete,job,model,atlas,None)
             except Exception as error:
                 GLib.idle_add(self.eyes_complete,job,model,None,str(error))
@@ -1025,7 +1092,8 @@ class Builder(Gtk.Window):
         colour=self.chosen_colour()
         freckles=self.freckles.get_value()/100 if self.freckles_enabled.get_active() else 0
         stamps=tuple(self.skin_stamps)
-        mask=self.bare_scalp.coordinates[:,2] if self.bare_scalp is not None else None
+        growth=self.hair_growth
+        mask=scalp_region(growth.vertices,growth.head,growth.scale,growth.sex) if growth is not None else None
         def report(percent,label):
             GLib.idle_add(self.skin_progress,job,percent,label)
         def go():
@@ -1203,13 +1271,15 @@ class Builder(Gtk.Window):
         if self.stage_key not in self.stage_available:
             self.show_stage_panel('anatomy')
         for arrow in self.stage_arrows:
-            arrow.set_sensitive(enabled and not self.hair_menu and self.distribution_kind is None)
+            arrow.set_sensitive(enabled and not self.hair_menu and not self.hair_colour_menu and self.hair_job is None and self.distribution_kind is None)
 
     def show_stage_panel(self,key):
         if key not in self.stage_available:
             return
         if self.hair_menu:
             self.close_hairstyles(False)
+        if self.hair_colour_menu:
+            self.close_hair_colour(False)
         if self.distribution_kind is not None:
             self.close_distribution(False)
         changed=self.sidebar_stack.get_visible_child_name()!=key
@@ -1223,19 +1293,19 @@ class Builder(Gtk.Window):
             adjustment=self.sidebar_scroll.get_vadjustment()
             adjustment.set_value(adjustment.get_lower())
         for arrow in self.stage_arrows:
-            arrow.set_sensitive(len(self.stage_available)>1)
+            arrow.set_sensitive(len(self.stage_available)>1 and self.hair_job is None)
         if key!='anatomy':
             self.queue_preview()
 
     def cycle_stage(self,delta):
-        if not self.hair_menu and self.distribution_kind is None:
+        if not self.hair_menu and not self.hair_colour_menu and self.hair_job is None and self.distribution_kind is None:
             order=[key for key in self.stage_titles if key in self.stage_available]
             self.show_stage_panel(order[(order.index(self.stage_key)+delta)%len(order)])
 
     @staticmethod
-    def editor_actions(apply,close):
+    def editor_actions(apply,close,apply_label='Apply'):
         row=Gtk.Box(spacing=6,homogeneous=True)
-        for title,style,action in (('Apply','suggested-action',apply),('Close','close-styles',close)):
+        for title,style,action in ((apply_label,'suggested-action',apply),('Close','close-styles',close)):
             button=Gtk.Button(label=title)
             button.get_style_context().add_class(style)
             button.connect('clicked',lambda _,callback=action:callback())
@@ -1374,23 +1444,50 @@ class Builder(Gtk.Window):
         self.hair_channels.pack_start(slider,False,False,0)
         return slider
 
+    def selected_hair_colour_state(self):
+        return (self.hair_custom.get_active(),self.hair_tone.get_value(),
+                self.hair_saturation.get_value(),self.hair_value.get_value())
+
+    @staticmethod
+    def colour_from_state(state):
+        custom,tone,saturation,value=state
+        return hair_colour(tone,custom,saturation/100,value/100)
+
+    def restore_hair_colour_controls(self,state):
+        self.hair_colour_lock=True
+        custom,tone,saturation,value=state
+        self.hair_custom.set_active(custom)
+        self.hair_tone.set_range(0,360 if custom else 7)
+        self.hair_tone.set_value(tone)
+        self.hair_saturation.set_value(saturation)
+        self.hair_value.set_value(value)
+        self.hair_channels.set_no_show_all(not custom)
+        if custom:
+            self.hair_channels.show_all()
+        else:
+            self.hair_channels.hide()
+        self.hair_colour_lock=False
+        self.hair_swatch.queue_draw()
+
     def draw_hair_swatch(self,widget,context):
-        context.set_source_rgb(*self.hair_colour)
+        context.set_source_rgb(*self.colour_from_state(self.selected_hair_colour_state()))
         context.paint()
         return False
 
     def change_hair_palette(self,button):
-        self.hair_tone.handler_block_by_func(self.update_hair_colour)
+        if self.hair_colour_lock:
+            return
+        self.hair_colour_lock=True
         custom=button.get_active()
-        self.hair_tone.set_range(0,360 if custom else 7)
-        self.hair_tone.set_value(28 if custom else DEFAULT_COLOUR)
-        self.hair_tone.handler_unblock_by_func(self.update_hair_colour)
         if custom:
-            for child in self.hair_channels.get_children():
-                child.show()
-            self.hair_channels.show()
+            hue,saturation,value=rgb_to_hsv(*hair_colour(self.hair_tone.get_value()))
+            state=(True,hue*360,saturation*100,value*100)
         else:
-            self.hair_channels.hide()
+            old=self.colour_from_state((True,self.hair_tone.get_value(),
+                                       self.hair_saturation.get_value(),self.hair_value.get_value()))
+            tone=min(np.linspace(0,7,701),key=lambda x:np.linalg.norm(np.asarray(hair_colour(x))-old))
+            state=(False,tone,75,65)
+        self.restore_hair_colour_controls(state)
         self.update_hair_colour(button)
 
     def tinted_hair(self,layers):
@@ -1398,17 +1495,74 @@ class Builder(Gtk.Window):
                 for index,(geometry,rgb,alpha) in enumerate(layers)]
 
     def update_hair_colour(self,_slider):
-        self.hair_colour=hair_colour(self.hair_tone.get_value(),self.hair_custom.get_active(),
-                                    self.hair_saturation.get_value()/100,self.hair_value.get_value()/100)
+        if self.hair_colour_lock:
+            return
         self.hair_swatch.queue_draw()
-        self.view.scalp_colour=self.hair_colour
-        if self.hair_layers and len(self.view.layers)>1:
-            self.hair_layers=self.tinted_hair(self.hair_layers)
-            self.view.layers[1:]=self.hair_layers
-            self.gl.queue_render()
-            if self.motion_key not in GAIT_KEYS:
-                self.invalidate_preview()
-                self.queue_preview()
+        if self.hair_colour_menu and not np.allclose(
+                self.colour_from_state(self.selected_hair_colour_state()),self.hair_colour):
+            self.preview_hair(self.hair_applied,self.hair_applied_value,
+                              self.colour_from_state(self.selected_hair_colour_state()))
+        elif self.hair_colour_menu and self.hair_preview_active:
+            self.preview_hair(self.hair_applied,self.hair_applied_value,self.hair_colour)
+
+    def open_hair_colour(self,_button=None):
+        if self.hair_applied is None or self.hair_job is not None or self.hair_menu:
+            return
+        self.hair_colour_menu=True
+        self.export.set_sensitive(False)
+        self.restore_hair_colour_controls(self.hair_colour_state)
+        self.sidebar_title.set_text('Hair Colour')
+        self.sidebar_stack.set_visible_child_name('hair-colour')
+        self.sidebar_scroll.get_vadjustment().set_value(0)
+        for arrow in self.stage_arrows:
+            arrow.set_sensitive(False)
+
+    def close_hair_colour(self,generate):
+        if not self.hair_colour_menu:
+            return
+        state=self.selected_hair_colour_state()
+        self.hair_colour_menu=False
+        if generate:
+            self.submit_hair(self.hair_applied,self.hair_applied_value,state)
+        else:
+            self.restore_hair_colour_controls(self.hair_colour_state)
+            self.restore_hair_preview()
+        self.show_stage_panel(self.stage_key)
+        self.export.set_sensitive(self.can_export())
+
+    def preview_hair(self,key,value,colour):
+        if self.model is None or self.motion is None:
+            return
+        if not self.hair_preview_active:
+            self.stop_motion()
+            self.hair_preview_active=True
+            self.preview_hair_key=None
+            self.preview_hair_packed=vertex_data(self.motion_vertices if self.motion_vertices is not None else self.model[0],self.model[1])
+        self.invalidate_preview()
+        packed=self.preview_hair_packed
+        if self.preview_hair_key!=(key,value):
+            self.preview_hair_key=(key,value)
+            self.preview_hair_geometry=None
+            entry=self.hair_style_options.get(key)
+            if entry is not None:
+                region=min(float(self.hair_growth.head[2])-.68,float(packed[:,2].max())-.40)
+                contact=SkinContact(packed,region)
+                groom=Groom(self.hair_growth,entry,value)
+                self.preview_hair_geometry=groom.quick_preview(packed,contact)
+        layers=[] if self.preview_hair_geometry is None else [(self.preview_hair_geometry,colour,.53)]
+        self.view.set_finish(None)
+        self.view.set_scalp(None,colour)
+        self.view.update_motion(packed,self.model[1],layers)
+        self.stack.set_visible_child_name('gl')
+        self.gl.queue_render()
+        self.export.set_sensitive(False)
+
+    def restore_hair_preview(self):
+        if self.hair_preview_active:
+            self.hair_preview_active=False
+            self.preview_hair_geometry=None
+            self.preview_hair_packed=None
+            self.change_hair()
 
     def build_hair_panel(self, sex):
         directory=Path(GLib.get_user_data_dir())/'wallaby-char'/'hairstyles'
@@ -1426,32 +1580,40 @@ class Builder(Gtk.Window):
         self.hair_selected=None
 
     def open_hairstyles(self,_button=None):
-        if not self.hair_growth or self.hair_menu:
+        if self.hair_growth is None or self.hair_menu or self.hair_job is not None:
             return
         self.hair_menu=True
+        self.export.set_sensitive(False)
+        self.hair_selected=self.hair_applied
+        self.hair_draft_value=self.hair_applied_value
         self.sidebar_title.set_text('Hairstyles')
         self.hair_filter.set_text('')
         self.populate_hairstyles()
         self.sidebar_stack.set_visible_child_name('hairstyles')
+        self.sidebar_scroll.get_vadjustment().set_value(0)
         for arrow in self.stage_arrows:
             arrow.set_sensitive(False)
 
-    def close_hairstyles(self,apply):
+    def close_hairstyles(self,generate):
         if not self.hair_menu:
             return
         if self.hair_adjustment is not None:
-            self.finish_hair_adjustment(False)
+            self.finish_hair_adjustment(generate)
         self.hair_menu=False
-        selected=self.hair_style_options.get(self.hair_selected)
-        if apply and selected is not None and selected.recipe!='bald':
-            self.hair_visibility.set_active(True)
+        if generate:
+            self.submit_hair(self.hair_selected,self.hair_draft_value,self.hair_colour_state)
+        else:
+            self.hair_selected=self.hair_applied
+            self.hair_draft_value=self.hair_applied_value
+            self.restore_hair_preview()
         self.show_stage_panel(self.stage_key)
+        self.export.set_sensitive(self.can_export())
 
     def populate_hairstyles(self):
         if not self.hair_menu:
             return
         query=self.hair_filter.get_text().casefold().split()
-        choices=list(self.hair_style_options.items())
+        choices=[(None,None),*self.hair_style_options.items()]
         if not query:
             choices.sort(key=lambda entry:entry[0]!=self.hair_selected)
         for child in self.hair_grid.get_children():
@@ -1459,14 +1621,19 @@ class Builder(Gtk.Window):
         group=Gtk.RadioButton()
         self.hair_buttons={}
         for key,entry in choices:
-            searchable=f'{entry.name} {" ".join(entry.tags)}'.casefold()
+            name=entry.name if entry else 'Not set'
+            searchable=f'{name} {" ".join(entry.tags) if entry else ""}'.casefold()
             if not all(term in searchable for term in query):
                 continue
             index=len(self.hair_buttons)
             button=Gtk.RadioButton.new_from_widget(group)
             button.set_mode(False)
             button.get_style_context().add_class('motion-tile')
-            button.set_tooltip_text(entry.tooltip+'\nHold right mouse button to adjust '+entry.property_label.lower()+'.')
+            if entry:
+                button.set_tooltip_text(entry.tooltip+'\nAdjustable: '+entry.property_label+
+                                        '\nHold right mouse button to adjust.')
+            else:
+                button.set_tooltip_text('Not set · Remove the hairstyle.')
             button.add_events(Gdk.EventMask.BUTTON_PRESS_MASK|Gdk.EventMask.BUTTON_RELEASE_MASK|
                               Gdk.EventMask.POINTER_MOTION_MASK)
             button.connect('button-press-event',self.hair_tile_press,key)
@@ -1476,50 +1643,42 @@ class Builder(Gtk.Window):
             icon=Gtk.DrawingArea(width_request=62,height_request=59)
             icon.connect('draw',self.draw_hair_tile,entry)
             tile.pack_start(icon,False,False,0)
-            name=Gtk.Label(label=entry.name)
-            name.set_line_wrap(True)
-            name.set_max_width_chars(14)
-            tile.pack_start(name,False,False,0)
+            label=Gtk.Label(label=name)
+            label.set_line_wrap(True)
+            label.set_max_width_chars(14)
+            tile.pack_start(label,False,False,0)
             button.add(tile)
             button.set_active(key==self.hair_selected)
             button.connect('toggled',self.choose_hair,key)
+            button.connect('clicked',self.choose_hair,key)
             self.hair_grid.attach(button,index%2,index//2,1,1)
             self.hair_buttons[key]=button
         self.hair_grid.show_all()
 
     def draw_hair_tile(self,widget,context,entry):
+        if entry is None:
+            return self.draw_eye_icon(widget,context,None)
         adjusting=self.hair_adjustment is not None and self.hair_adjustment['entry'].id==entry.id
         return draw_style_icon(widget,context,entry,adjusting)
 
     def hair_tile_press(self,widget,event,key):
-        if event.button!=3 or key!=self.hair_selected:
+        if event.button!=3 or key!=self.hair_selected or key is None:
             return False
         return self.begin_hair_adjustment(widget,event)
 
     def begin_hair_adjustment(self,widget,event):
         if not self.hair_menu or widget is not self.hair_buttons.get(self.hair_selected):
             return False
-        entry=self.hair_style_options.get(self.hair_selected) if self.groom else None
+        entry=self.hair_style_options.get(self.hair_selected)
         if (self.hair_adjustment is not None or self.hair_job is not None or entry is None
-                or self.groom.definition is None or self.groom.definition.id!=entry.id
                 or self.model is None or self.model_config!=self.config):
             return False
-        vertices=self.motion_vertices if self.motion_vertices is not None else self.model[0]
-        self.stop_motion()
-        self.invalidate_preview()
-        packed=vertex_data(vertices,self.model[1])
-        region=min(float(self.hair_growth.head[2])-.68,float(packed[:,2].max())-.40)
-        contact=SkinContact(packed,region)
-        tooltip=DragSlider(widget,event,entry.property_label,100,self.groom.value)
+        value=self.hair_draft_value
+        tooltip=DragSlider(widget,event,entry.property_label,100,value)
         self.hair_adjustment={'widget':widget,'entry':entry,'tooltip':tooltip,'x':event.x_root,
-                              'start':self.groom.value,'value':self.groom.value,'packed':packed,
-                              'contact':contact}
-        self.export.set_sensitive(False)
+                              'start':value,'value':value}
         widget.grab_add()
-        if self.hair_menu:
-            self.hair_grid.queue_draw()
-        if self.stack.get_visible_child_name()!='gl':
-            self.stack.set_visible_child_name('gl')
+        self.hair_grid.queue_draw()
         self.draw_hair_adjustment()
         return True
 
@@ -1538,15 +1697,8 @@ class Builder(Gtk.Window):
     def draw_hair_adjustment(self):
         self.hair_adjust_idle=None
         drag=self.hair_adjustment
-        if drag is None:
-            return False
-        groom=Groom(self.hair_growth,drag['entry'],drag['value'])
-        mesh=groom.quick_preview(drag['packed'],drag['contact'])
-        layers=[] if mesh is None else [(mesh,(.94,.12,.16),.53)]
-        self.view.set_finish(None)
-        self.view.set_scalp(self.bare_scalp,self.hair_colour)
-        self.view.update_motion(drag['packed'],self.model[1],layers)
-        self.gl.queue_render()
+        if drag is not None:
+            self.preview_hair(self.hair_selected,drag['value'],self.hair_colour)
         return False
 
     def hair_adjust_release(self,_widget,event):
@@ -1564,46 +1716,60 @@ class Builder(Gtk.Window):
         drag['tooltip'].close()
         self.hair_grid.queue_draw()
         if apply:
-            entry,value=drag['entry'],drag['value']
-            self.hair_values[entry.id]=value
-            try:
-                self.write_preferences(hair_properties=self.hair_values)
-            except (OSError,GLib.Error):
-                self.hair_status.set_text('Could not save the hairstyle adjustment.')
-            self.submit_hair(entry)
-        else:
-            self.export.set_sensitive(self.can_export())
-            self.change_hair(self.hair_visibility)
+            self.hair_draft_value=drag['value']
+        if self.hair_menu:
+            self.preview_hair(self.hair_selected,self.hair_draft_value,self.hair_colour)
 
     def cancel_hair(self):
         if self.hair_job is not None:
             self.hair_job.set()
             self.hair_job=None
-        self.hair_spinner.stop()
-        self.hair_status.set_text('')
+        self.hair_picker.set_sensitive(True)
+        self.hair_colour_picker.set_sensitive(self.hair_applied is not None)
 
     def choose_hair(self,button,key):
-        if not button.get_active() or self.hair_growth is None:
+        if not button.get_active() or self.hair_growth is None or not self.hair_menu:
             return
+        if self.hair_selected==key and self.hair_preview_active:
+            return
+        if self.hair_selected!=key or self.hair_draft_value is None:
+            entry=self.hair_style_options.get(key)
+            self.hair_draft_value=(self.hair_applied_value if key==self.hair_applied else
+                                   self.hair_values.get(entry.id,entry.default)) if entry else None
         self.hair_selected=key
+        self.preview_hair(key,self.hair_draft_value,self.hair_colour)
         if not self.hair_filter.get_text().strip():
             GLib.idle_add(self.populate_hairstyles)
-        self.submit_hair(self.hair_style_options[key])
 
-    def submit_hair(self,entry):
+    def submit_hair(self,key,value,state):
         self.cancel_hair()
-        self.invalidate_preview()
+        colour=self.colour_from_state(state)
+        if key is None:
+            self.hair_applied=self.hair_selected=None
+            self.hair_applied_value=None
+            self.groom=self.styled_scalp=None
+            self.hair_colour_picker.set_sensitive(False)
+            self.hair_preview_active=False
+            self.preview_hair_geometry=None
+            self.preview_hair_packed=None
+            self.set_status(100,'Hairstyle removed')
+            self.change_hair()
+            return
+        entry=self.hair_style_options[key]
+        self.preview_hair(key,value,colour)
         growth=self.hair_growth
-        value=self.hair_values.get(entry.id,entry.default)
         model=self.model
-        coordinates=self.bare_scalp.coordinates
         job=threading.Event()
         self.hair_job=job
+        self.hair_picker.set_sensitive(False)
+        self.hair_colour_picker.set_sensitive(False)
         self.export.set_sensitive(False)
-        self.hair_spinner.start()
         self.hair_stage(job,8,'Fitting hairstyle to scalp…')
-        if entry.recipe!='bald':
-            self.hair_visibility.set_active(True)
+        for arrow in self.stage_arrows:
+            arrow.set_sensitive(False)
+
+        def report(percent,label):
+            GLib.idle_add(self.hair_stage,job,percent,label)
 
         def make_style():
             if job.is_set():
@@ -1611,43 +1777,60 @@ class Builder(Gtk.Window):
             try:
                 groom=Groom(growth,entry,value)
                 if entry.recipe=='bald':
-                    scalp=ScalpBake.make(growth,entry,coordinates=coordinates,value=value)
+                    report(45,'Baking scalp and follicle colour…')
+                    scalp=ScalpBake.make(growth,entry,value=value,colour=colour)
                 else:
-                    GLib.idle_add(self.hair_stage,job,28,'Settling guide strands…')
+                    report(28,'Settling guide strands…')
                     groom.settle(vertex_data(model[0],model[1]))
                     if job.is_set():
                         return
-                    GLib.idle_add(self.hair_stage,job,62,'Baking fibres and scalp coverage…')
-                    groom.finish=HairFinish.bake(groom,growth,coordinates)
+                    report(62,'Baking fibre pigmentation…')
+                    groom.finish=HairFinish.bake(groom,growth,colour=colour,progress=report)
                     scalp=groom.finish.scalp
                 if not job.is_set():
-                    GLib.idle_add(self.hair_ready,job,groom,scalp,None)
+                    report(96,'Preparing final material…')
+                    GLib.idle_add(self.hair_ready,job,key,value,state,groom,scalp,None)
             except Exception as error:
-                GLib.idle_add(self.hair_ready,job,None,None,str(error))
+                GLib.idle_add(self.hair_ready,job,key,value,state,None,None,str(error))
         self.hair_executor.submit(make_style)
 
     def hair_stage(self,job,percent,label):
         if self.hair_job is job:
-            self.hair_status.set_text(label)
             self.set_status(percent,label)
         return False
 
-    def hair_ready(self,job,groom,scalp,error):
+    def hair_ready(self,job,key,value,state,groom,scalp,error):
         if self.hair_job is not job:
             return False
         self.cancel_hair()
-        self.export.set_sensitive(self.can_export())
+        self.hair_preview_active=False
+        self.preview_hair_geometry=None
+        self.preview_hair_packed=None
         if error:
-            self.hair_status.set_text(f'Hairstyle failed · {error}')
+            self.hair_selected=self.hair_applied
+            self.restore_hair_colour_controls(self.hair_colour_state)
             self.set_status(0,f'Hairstyle failed · {error}')
-            return False
-        self.groom=groom
-        self.styled_scalp=scalp
-        self.set_status(100,f'{groom.definition.name} ready')
-        self.change_hair(self.hair_visibility)
+        else:
+            self.groom=groom
+            self.styled_scalp=scalp
+            self.hair_applied=self.hair_selected=key
+            self.hair_applied_value=self.hair_draft_value=value
+            self.hair_colour_state=state
+            self.hair_colour=self.colour_from_state(state)
+            self.hair_values[groom.definition.id]=value
+            status=f'{groom.definition.name} ready'
+            try:
+                self.write_preferences(hair_properties=self.hair_values)
+            except (OSError,GLib.Error):
+                status+=' · Could not save the hairstyle adjustment.'
+            self.set_status(100,status)
+        self.hair_colour_picker.set_sensitive(self.hair_applied is not None)
+        self.set_motion_stages(self.model_config==self.config)
+        self.change_hair()
+        self.export.set_sensitive(self.can_export())
         return False
 
-    def change_hair(self,_button):
+    def change_hair(self,_button=None):
         if self.motion is None or self.motion_vertices is None:
             return
         self.invalidate_preview()
@@ -1659,12 +1842,10 @@ class Builder(Gtk.Window):
 
     def draw_character(self,vertices):
         self.update_surface_material()
-        self.view.set_scalp(self.styled_scalp if self.hair_visibility.get_active() else None,
-                            self.hair_colour)
+        self.view.set_scalp(self.styled_scalp,self.hair_colour)
         faces=self.model[1]
         self.hair_layers=[]
-        if (self.groom is not None and self.groom.style!='bald'
-                and self.hair_visibility.get_active()):
+        if self.groom is not None and self.groom.style!='bald':
             packed=vertex_data(vertices,faces)
             self.hair_layers=self.tinted_hair(self.groom.advance(packed))
             self.view.set_finish(self.groom.finish)
@@ -1741,7 +1922,7 @@ class Builder(Gtk.Window):
         self.set_status(1,f'{LABELS[key]} · allocating animation')
         period=gait_period(key)
         # Cache one loop, including any hair, under the same 96 MiB cap.
-        active_groom=self.groom if self.groom is not None and self.groom.style!='bald' and self.hair_visibility.get_active() else None
+        active_groom=self.groom if self.groom is not None and self.groom.style!='bald' else None
         growth=self.hair_growth
         def prepare():
             if cancelled.is_set():
@@ -1956,6 +2137,7 @@ class Builder(Gtk.Window):
     def can_export(self):
         return (not self.busy and self.model is not None and self.config==self.model_config
                 and self.job is None and self.hair_job is None and self.hair_adjustment is None
+                and not self.hair_preview_active and not self.hair_menu and not self.hair_colour_menu
                 and self.skin_job is None and self.eye_job is None)
 
     def set_busy(self,value):
@@ -1986,12 +2168,15 @@ class Builder(Gtk.Window):
         self.stop_motion()
         self.motion=None
         self.hair_growth=None
-        self.bare_scalp=None
         self.styled_scalp=None
         self.groom=None
         self.hair_layers=[]
-        self.hair_visibility.set_active(False)
+        self.hair_applied=self.hair_selected=None
+        self.hair_applied_value=None
+        self.hair_preview_active=False
+        self.hair_colour_menu=False
         self.hair_menu=False
+        self.hair_colour_picker.set_sensitive(False)
         self.motion_key='tpose'
         self.motion_vertices=None
         self.show_stage_panel('anatomy')
@@ -2011,20 +2196,15 @@ class Builder(Gtk.Window):
             try:
                 model=generate(config,stage,token.is_set)
                 roots=None
-                bare=None
-                raw=None
                 if model is not None and not token.is_set():
                     model.material_coordinates=material_coordinates(model)
                     model.skin=complexion(model,config,natural_colour(DEFAULT_TONE),0,())
+                    model.initial_eye=random.choice(tuple(EYE_COLOURS))
+                    model.initial_eye_atlas=eye_atlas(model.initial_eye)
                     GLib.idle_add(self.show_initial_surface,token,model)
                     token.wait(.02)
                     roots=growth_map(model,config.sex)
-                    bare=ScalpBake.make(roots,BUILTIN_STYLES['bald'])
-
-                    raw=Groom(roots,'raw')
-                    if not token.is_set():
-                        raw.settle(vertex_data(model[0],model[1]))
-                GLib.idle_add(self.completed,token,config,model,None,roots,raw,bare)
+                GLib.idle_add(self.completed,token,config,model,None,roots)
             except Exception as error:
                 GLib.idle_add(self.completed,token,config,None,str(error))
         threading.Thread(target=go,daemon=True).start()
@@ -2033,7 +2213,7 @@ class Builder(Gtk.Window):
         if self.generation is token and not token.is_set():
             self.set_status(92,'Preparing scalp and hair roots')
             self.view.set_skin(model.skin,model[0],None,fine=False)
-            self.view.set_eyes(model.material_coordinates)
+            self.view.set_eyes(model.material_coordinates,model.initial_eye_atlas)
             self.view.update_layers([((model[0],model[1]),natural_colour(DEFAULT_TONE),1.)])
             self.gl.queue_render()
         return False
@@ -2045,7 +2225,7 @@ class Builder(Gtk.Window):
             self.gl.queue_render()
         return False
 
-    def completed(self,token,config,model,error,roots=None,raw=None,bare=None):
+    def completed(self,token,config,model,error,roots=None):
         if self.generation is not token:
             return False
         self.generation=None
@@ -2053,16 +2233,25 @@ class Builder(Gtk.Window):
             self.draft_config=None
             self.model=model
             self.model_config=config
-            self.eye_choice=None
-            self.eye_image=None
+            self.eye_colour_lock=True
+            self.eye_choice=model.initial_eye
+            self.eye_image=model.initial_eye_atlas
             self.eye_generated=False
-            self.eye_buttons[None].set_active(True)
-            self.generate_eyes_button.set_sensitive(False)
+            self.eye_custom.set_active(False)
+            self.eye_grid.set_sensitive(True)
+            self.eye_channels.hide()
+            self.eye_channels.set_no_show_all(True)
+            self.eye_buttons[self.eye_choice].set_active(True)
+            self.generate_eyes_button.set_sensitive(True)
+            self.eye_colour_lock=False
+            self.hair_colour_state=(False,random.uniform(0,7),75,65)
+            self.hair_colour=self.colour_from_state(self.hair_colour_state)
+            self.restore_hair_colour_controls(self.hair_colour_state)
             self.reset_skin_for_model()
             self.motion=MotionRig(model,config)
             self.hair_growth=roots
-            self.bare_scalp=self.styled_scalp=bare
-            self.groom=raw
+            self.styled_scalp=None
+            self.groom=None
             self.build_hair_panel(config.sex)
             self.motion_buttons['tpose'].set_active(True)
             self.set_motion_stages(True)
@@ -2227,7 +2416,7 @@ class Builder(Gtk.Window):
     def queue_preview(self):
         if (self.view_mode!='path' or self.pages.get_visible_child_name()!='editor' or self.busy
                 or self.model is None or self.model_config!=self.config
-                or self.hair_job is not None or self.hair_adjustment is not None
+                or self.hair_job is not None or self.hair_adjustment is not None or self.hair_preview_active
                 or self.skin_job is not None or self.eye_job is not None or (self.stage_key=='skin' and not self.skin_generated) or self.paint_enabled()
                 or self.motion_timer is not None or self.motion_job is not None):
             return
@@ -2238,7 +2427,7 @@ class Builder(Gtk.Window):
     def start_preview(self):
         self.preview_job=None
         if (self.view_mode=='path' and self.model is not None and (self.skin_generated or self.stage_key!='skin')
-                and self.eye_job is None and self.skin_job is None and not self.paint_enabled() and self.model_config==self.config and self.motion_timer is None and self.motion_job is None):
+                and self.eye_job is None and self.skin_job is None and self.hair_job is None and not self.hair_preview_active and not self.paint_enabled() and self.model_config==self.config and self.motion_timer is None and self.motion_job is None):
             if self.drag_moved or self.job:
                 self.queue_preview()
             else:
@@ -2304,7 +2493,7 @@ class Builder(Gtk.Window):
         rest_skin=self.model[0]
         skin_mask=self.skin_rest[:,3] if self.skin_rest is not None and self.skin_rest.shape[1]==4 else None
         hair_layers=tuple(self.hair_layers)
-        export_style=((self.groom.definition or self.groom.style) if mode=='export' and self.hair_visibility.get_active()
+        export_style=((self.groom.definition or self.groom.style) if mode=='export'
                       and self.groom is not None else None)
         growth=self.hair_growth
         hair_value=self.groom.value if self.groom is not None else None
@@ -2417,7 +2606,7 @@ class Builder(Gtk.Window):
 
     def show_preview_pass(self,job,data,samples):
         if (self.job is job and not job['cancel'].is_set()
-                and self.view_mode=='path' and not self.drag_moved):
+                and self.view_mode=='path' and not self.hair_preview_active and not self.drag_moved):
             job['shown']=samples
             decoder=GdkPixbuf.PixbufLoader.new_with_type('png')
             decoder.write(data)
@@ -2447,7 +2636,7 @@ class Builder(Gtk.Window):
             dialog.run()
             dialog.destroy()
         elif result is not None and job['mode']=='render':
-            if self.view_mode=='path' and not self.drag_moved:
+            if self.view_mode=='path' and not self.hair_preview_active and not self.drag_moved:
                 pix=GdkPixbuf.Pixbuf.new_from_file_at_scale(str(result),self.stack.get_allocated_width(),
                                                            self.stack.get_allocated_height(),True)
                 self.image.set_from_pixbuf(pix)

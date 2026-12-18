@@ -236,15 +236,18 @@ def tick():
     assert window.model is not None, window.status.get_text()
     if phase==0:
         assert not window.opengl_error,window.status.get_text()
+        assert window.hair_panel.get_children()==[window.hair_picker,window.hair_colour_picker]
         assert window.stage_key=='skin' and window.sidebar_stack.get_visible_child_name()=='skin'
         assert window.stage_available=={'anatomy','hair','skin','eyes','poses'}
         assert window.model.skin.shape==(len(window.model[0]),4)
         regular=window.model.material_coordinates[:,2]==0
-        special=~regular
+        special=window.model.material_coordinates[:,2]==1
         assert np.ptp(window.model.skin[regular,0])<1e-6 and window.view.skin is window.model.skin
         assert np.any(special)
         assert np.allclose(window.model.skin[special,:3],(1-np.array(window.chosen_colour()))**2.2)
-        assert window.eye_buttons[None].get_active()
+        assert None not in window.eye_buttons and window.eye_buttons[window.eye_choice].get_active()
+        assert window.eye_image is window.model.initial_eye_atlas and window.view.eye_atlas is window.eye_image
+        assert window.groom is None and not window.hair_colour_picker.get_sensitive()
         tone=window.chosen_colour()
         window.all_colours.set_active(True)
         assert np.allclose(tone,window.chosen_colour())
@@ -294,6 +297,12 @@ def tick():
         window.cycle_stage(1)
         assert window.stage_key=='eyes' and window.stage_titles['eyes']=='Stage 4: Eyes'
         window.eye_buttons['blue'].set_active(True)
+        window.eye_custom.set_active(True)
+        window.eye_hue.set_value(295)
+        window.eye_saturation.set_value(95)
+        window.eye_value.set_value(90)
+        assert window.eye_image[64,39,0]>150
+        window.eye_custom.set_active(False)
         assert window.eye_image.shape==(128,128,4) and not window.eye_generated
         window.start_eyes(None)
         phase=11
@@ -307,63 +316,91 @@ def tick():
         assert window.settings_popover.get_relative_to() is window.viewport_settings
         window.settings_popover.popdown()
         window.show_stage_panel('hair')
+        window.set_view_mode('path')
+        phase=12
+    elif phase==12 and window.preview_job is None:
+        assert window.stack.get_visible_child_name()=='preview'
         window.open_hairstyles()
-        assert len(window.hair_buttons)==20 and not window.hair_visibility.get_active()
+        assert len(window.hair_buttons)==21 and window.hair_buttons[None].get_active()
         assert not any(button.get_sensitive() for button in window.stage_arrows)
-        assert 'Hairstyle version: 2' in window.hair_buttons['bob'].get_tooltip_text()
-        assert window.bare_scalp.image[:,:,3].max()==0 and window.view.scalp is None
+        tooltip=window.hair_buttons['bob'].get_tooltip_text()
+        assert 'Hairstyle version: 2' in tooltip and 'Tags:' in tooltip and 'Adjustable:' in tooltip
+        assert window.groom is None and window.view.scalp is None
         window.hair_filter.set_text('woven')
         assert set(window.hair_buttons)=={'braid','side_braid'}
         window.close_hairstyles(False)
         window.open_hairstyles()
-        assert not window.hair_filter.get_text() and len(window.hair_buttons)==20
+        assert not window.hair_filter.get_text() and len(window.hair_buttons)==21
         assert not window.hair_growth.facial.any()
-        assert np.allclose(window.groom.length.sum(axis=1),1.)
-        window.hair_visibility.set_active(True)
-        actual_length=np.linalg.norm(np.diff(window.groom.points,axis=1),axis=2).sum(axis=1)
-        assert np.allclose(actual_length,1.,atol=1e-6)
-        assert np.isfinite(window.hair_layers[0][0][0]).all()
-        window.hair_buttons['bald'].set_active(True)
-        assert window.hair_job is not None
-        assert 0<window.progress.get_fraction()<1
         window.hair_buttons['bob'].set_active(True)
-        first_job=window.hair_job
-        window.hair_buttons['pony'].set_active(True)
-        assert first_job.is_set() and window.hair_job is not first_job
-        window.close_hairstyles(True)
+        assert window.hair_preview_active and window.hair_job is None and window.groom is None
+        assert window.stack.get_visible_child_name()=='gl' and window.view.finish is None
+        assert window.view.layers[1][2]==.53 and np.allclose(window.view.layers[1][1],window.hair_colour)
+        assert window.view_mode=='path'
+        window.close_hairstyles(False)
+        assert not window.hair_preview_active and window.groom is None
         window.open_hairstyles()
-        assert next(iter(window.hair_buttons))=='pony' and window.hair_buttons['pony'].get_active()
+        window.hair_buttons['pony'].set_active(True)
+        assert window.hair_job is None
         window.close_hairstyles(True)
+        assert window.hair_job is not None and window.hair_preview_active
         phase=7
-    elif phase==9:
-        if window.hair_job is not None:
-            return True
-        assert window.groom.value==83 and window.view.finish is window.groom.finish
-        window.close_hairstyles(True)
-        assert window.read_preferences()['hair_properties'][window.groom.definition.id]==83
-        phase=1
-        window.start_blender('export',destination)
     elif phase==7:
-        if window.hair_job is not None:
+        if window.hair_job is not None or window.preview_job is not None:
             return True
         assert window.groom.style=='pony' and window.groom.finish is not None
+        assert window.hair_colour_picker.get_sensitive()
+        assert window.stack.get_visible_child_name()=='preview'
         assert len(window.hair_layers)==2 and window.hair_layers[1][-1]<1
         assert window.view.scalp is window.groom.finish.scalp
         assert window.view.scalp.image[:,:,3].min()==255
-        assert window.progress.get_fraction()==1
+        window.set_view_mode('simple')
         reference=window.groom
         drag=SimpleNamespace(button=3,x=300,y=200,x_root=300,y_root=200)
         assert not window.mouse_down(window.gl,drag)
         assert window.hair_adjustment is None
         window.open_hairstyles()
+        assert next(iter(window.hair_buttons))=='pony'
         tile=window.hair_buttons['pony']
         assert window.hair_tile_press(tile,drag,'pony')
         window.hair_adjust_move(tile,SimpleNamespace(x_root=336))
         window.draw_hair_adjustment()
-        assert window.view.finish is None and window.view.layers[1][1]==(.94,.12,.16)
-        assert window.hair_adjust_release(tile,drag) and window.hair_job is not None
-        assert window.groom is reference
+        assert window.view.finish is None and np.allclose(window.view.layers[1][1],window.hair_colour)
+        assert window.hair_adjust_release(tile,drag) and window.hair_job is None
+        assert window.groom is reference and window.hair_draft_value==83
+        window.close_hairstyles(True)
         phase=9
+    elif phase==9:
+        if window.hair_job is not None:
+            return True
+        assert window.groom.value==83 and window.view.finish is window.groom.finish
+        assert window.read_preferences()['hair_properties'][window.groom.definition.id]==83
+        original=window.hair_colour
+        window.open_hair_colour()
+        assert window.hair_colour_menu and window.sidebar_stack.get_visible_child_name()=='hair-colour'
+        window.hair_custom.set_active(True)
+        window.hair_tone.set_value(220)
+        window.hair_saturation.set_value(90)
+        window.hair_value.set_value(85)
+        assert window.hair_preview_active and window.hair_job is None
+        assert window.view.layers[1][2]==.53 and window.view.layers[1][1][2]>window.view.layers[1][1][0]
+        window.close_hair_colour(False)
+        assert window.hair_colour==original and not window.hair_preview_active
+        window.open_hair_colour()
+        window.hair_tone.set_value(6.8 if window.hair_tone.get_value()<5 else 1.0)
+        assert window.hair_preview_active
+        window.close_hair_colour(True)
+        assert window.hair_job is not None
+        phase=13
+    elif phase==13:
+        if window.hair_job is not None:
+            return True
+        assert window.groom.finish is not None and not window.hair_preview_active
+        assert window.hair_colour_state==window.selected_hair_colour_state()
+        passes.clear()
+        quick.clear()
+        phase=1
+        window.start_blender('export',destination)
     elif phase==1:
         assert destination.is_file()
         phase=2
@@ -384,14 +421,6 @@ def tick():
         assert window.job is None and window.preview_job is None
         assert not np.array_equal(window.model[0],window.motion_vertices)
         assert window.hair_layers and window.motion_hair
-        groom=window.groom
-        bake=groom.finish
-        loop=window.motion_clip
-        window.hair_tone.set_value(6.5)
-        assert window.groom is groom and groom.finish is bake and window.motion_clip is loop
-        window.hair_custom.set_active(True)
-        window.hair_tone.set_value(220)
-        assert window.hair_colour[2]>window.hair_colour[0] and window.motion_clip is loop
         window.motion_buttons['female_run'].set_active(True)
         assert window.motion_job is not None and window.stack.get_visible_child_name()=='gl'
         phase=8
@@ -419,12 +448,12 @@ def tick():
         assert window.model_config.sex=='male' and window.stage_key=='skin'
         window.show_stage_panel('hair')
         window.open_hairstyles()
-        assert len(window.hair_buttons)==5 and window.hair_growth.facial.any()
+        assert len(window.hair_buttons)==6 and window.hair_growth.facial.any()
         assert window.model.skin.shape==(len(window.model[0]),4)
-        assert not window.hair_visibility.get_active()
+        assert window.groom is None and window.hair_buttons[None].get_active()
         assert window.view.orbit.vertical_offset==saved_offset, (window.view.orbit.vertical_offset,saved_offset)
         phase=6
-        print('Stages, growth maps, hairstyle selection, cached walk/run and hair motion, Cycles and Blender export passed',flush=True)
+        print('Stages, natural and custom eyes, deferred hairstyles and colour, cached walk/run and hair motion, Cycles and Blender export passed',flush=True)
         window.destroy()
         return False
     return True

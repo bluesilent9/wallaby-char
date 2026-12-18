@@ -137,7 +137,7 @@ class ScalpBake:
     coordinates: np.ndarray
 
     @classmethod
-    def make(cls,growth,style,guides=None,coordinates=None,value=None):
+    def make(cls,growth,style,guides=None,coordinates=None,value=None,colour=COLOUR):
         size=384
         if coordinates is None:
             uv=scalp_projection(growth.vertices,growth)
@@ -185,7 +185,8 @@ class ScalpBake:
             grain+=noise[yi,xi]
         grain/=11.
         root_shadow=np.sqrt(tensor[2]/max(float(tensor[2].max()),1e-8))
-        pigment=np.clip(.53+.77*grain-.10*root_shadow,.22,.80)
+        lightness=float(np.dot(colour,(.2126,.7152,.0722)))
+        pigment=np.clip(.53+(.60+.34*lightness)*grain-(.12-.035*lightness)*root_shadow,.22,.80)
         coverage=np.full_like(col,style.scalp_density)
         if style.part_offset is not None:
             part=.5+style.part_offset*.16
@@ -211,7 +212,7 @@ class HairFinish:
     scalp: ScalpBake
 
     @classmethod
-    def bake(cls, groom, growth, scalp_coordinates=None):
+    def bake(cls, groom, growth, scalp_coordinates=None, colour=COLOUR, progress=lambda *_:None):
         """Bake pigment, roughness and coverage from settled guide curves."""
         guide=groom.points
         count=len(guide)
@@ -229,10 +230,13 @@ class HairFinish:
             spread*=.78
         offsets=np.stack((np.cos(phase),np.sin(phase)),axis=-1)*ring[None,:,None]*spread[:,None,None]
         radii=np.where(groom.facial[:,None],.00023,.00038)*rng.uniform(.58,1.32,phase.shape)
-        pigment=(.83+.18*rng.random(phase.shape))[:,:,None]*(.76+.24*t**.46)
+        progress(72,'Generating individual fibre pigment and roughness…')
+        lightness=float(np.dot(colour,(.2126,.7152,.0722)))
+        variation=.13+.12*lightness
+        pigment=(1.-variation+variation*rng.random(phase.shape))[:,:,None]*(.74+.26*t**.46)
         pigment*=1.-.10*np.clip(crowd[:,None,None]*(1-t),0.,1.)
         pigment+=.035*np.sin(phase[:,:,None]+t*8.+link[:,None,None]*13.)
-        roughness=np.broadcast_to(.30+.17*np.clip(curvature[:,None,None],0.,1.)+.10*t,pigment.shape)
+        roughness=np.broadcast_to(.28+.055*lightness+.17*np.clip(curvature[:,None,None],0.,1.)+.10*t,pigment.shape)
         strands=count*DETAIL_FIBRES
         atlas=np.zeros((strands,len(t),4),dtype='u1')
         atlas[:strands,:,0]=np.round(np.clip(pigment.reshape(strands,-1),0.,1.)*255)
@@ -246,7 +250,9 @@ class HairFinish:
         v=(np.arange(strands)+.5)/strands
         uv=np.stack(np.broadcast_arrays(u[None,:],v[:,None]),axis=-1)
         faces=groom.make_faces(DETAIL_FIBRES,DETAIL_POINTS)
-        scalp=ScalpBake.make(growth,groom.definition,guide[~groom.facial],scalp_coordinates,groom.value)
+        progress(85,'Baking scalp root coverage and pigment…')
+        scalp=ScalpBake.make(growth,groom.definition,guide[~groom.facial],scalp_coordinates,groom.value,colour)
+        progress(94,'Finalising strand material atlas…')
         return cls(faces,np.ascontiguousarray(np.repeat(uv.reshape(-1,2),3,axis=0),dtype='f4'),
                    atlas,offsets,radii,scalp)
 
