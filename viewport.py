@@ -58,12 +58,14 @@ layout(location=2) in vec2 texcoord;
 layout(location=3) in vec4 skinRGBA;
 layout(location=4) in vec3 scalpUV;
 layout(location=5) in vec4 restPosition;
+layout(location=6) in vec3 materialCoordinate;
 uniform mat4 projection, view;
 out vec3 n;
 out vec2 uv;
 out vec4 skinSample;
 out vec3 scalpSample;
 out vec4 restSample;
+out vec3 materialSample;
 void main(){
     gl_Position=projection*view*vec4(point,1);
     n=mat3(view)*normal;
@@ -71,6 +73,7 @@ void main(){
     skinSample=skinRGBA;
     scalpSample=scalpUV;
     restSample=restPosition;
+    materialSample=materialCoordinate;
 }'''
 FRAGMENT=b'''#version 330
 in vec3 n;
@@ -78,8 +81,12 @@ in vec2 uv;
 in vec4 skinSample;
 in vec3 scalpSample;
 in vec4 restSample;
+in vec3 materialSample;
 uniform bool skin;
 uniform bool detailed;
+uniform bool hasFreckles;
+uniform bool hasEyes;
+uniform sampler2D eyeAtlas;
 uniform bool brush;
 uniform sampler2D skinDetail;
 uniform sampler2D groomAtlas;
@@ -110,7 +117,7 @@ void main(){
         vec3 albedo=pow(max(skinSample.rgb,vec3(0)),vec3(1./2.2));
         float roughness=skinSample.a;
         float reflection=.07;
-        if (detailed) {
+        if (detailed && materialSample.z < .5) {
             vec3 p=restSample.xyz*34.;
             vec3 micro=(texture(skinDetail,p.xy).rgb+
                         texture(skinDetail,p.yz).rgb+
@@ -118,9 +125,21 @@ void main(){
             albedo*=.96+.08*micro.r;
             roughness+=.12*(micro.g-.5);
             reflection*=.80+.40*micro.b;
+        }
+        if (hasEyes && materialSample.z > 1.5) {
+            albedo=texture(eyeAtlas,clamp(materialSample.xy,0.,1.)).rgb;
+            roughness=.20; reflection=.12;
+        }
+        if (hasFreckles) {
             vec3 q=restSample.xyz*4.;
-            float speckle=max(texture(skinDetail,q.xy).a,max(texture(skinDetail,q.yz).a,texture(skinDetail,q.zx).a));
-            albedo*=1.-restSample.w*speckle*vec3(.38,.50,.58);
+            vec3 restNormal=abs(normalize(cross(dFdx(restSample.xyz),dFdy(restSample.xyz))));
+            vec3 blend=pow(restNormal,vec3(6.));
+            blend/=max(dot(blend,vec3(1.)),.0001);
+            float speckle=dot(blend,vec3(texture(skinDetail,q.yz).a,
+                texture(skinDetail,q.zx).a,texture(skinDetail,q.xy).a));
+            float coverage=clamp(restSample.w,0.,1.);
+            float spot=smoothstep(1.-max(coverage,.0001)*.92,1.,speckle)*sqrt(coverage);
+            albedo*=1.-spot*vec3(.43,.60,.69);
         }
         if (hasScalp && scalpSample.z > 0.) {
             vec4 roots=texture(scalpAtlas,scalpSample.xy);
@@ -219,15 +238,28 @@ class Viewport:
         self.skin_detail=None
         self.uploaded_detail=None
         self.detail_texture=U()
+        self.skin_fine=False
+        self.eye_coordinates=None
+        self.eye_atlas=None
+        self.uploaded_eye_coordinates=None
+        self.uploaded_eye_atlas=None
+        self.eye_texture=U()
         self.brush=None
         self.brush_vao=U()
         self.brush_buffer=U()
 
-    def set_skin(self, texture, rest=None, detail=None):
+    def set_skin(self, texture, rest=None, detail=None, fine=True):
+        self.skin_fine=fine
         if texture is not self.skin or rest is not self.skin_rest or detail is not self.skin_detail:
             self.skin=texture
             self.skin_rest=rest
             self.skin_detail=detail
+            self.dirty=True
+
+    def set_eyes(self,coordinates=None,atlas=None):
+        if coordinates is not self.eye_coordinates or atlas is not self.eye_atlas:
+            self.eye_coordinates=coordinates
+            self.eye_atlas=atlas
             self.dirty=True
 
     def set_scalp(self,scalp,colour):
@@ -272,6 +304,11 @@ class Viewport:
         previous_coordinates=None if self.uploaded_scalp is None else self.uploaded_scalp.coordinates
         coordinates=None if self.scalp is None else self.scalp.coordinates
         same= same and coordinates is previous_coordinates
+        same=same and self.uploaded_eye_coordinates is self.eye_coordinates
+        self.uploaded_eye_coordinates=self.eye_coordinates
+        if self.eye_atlas is not None and self.uploaded_eye_atlas is not self.eye_atlas:
+            self.upload_texture(self.eye_texture,self.eye_atlas)
+        self.uploaded_eye_atlas=self.eye_atlas
         self.uploaded_skin=self.skin
         self.uploaded_rest=self.skin_rest
         if self.skin_detail is not None and self.uploaded_detail is not self.skin_detail:
@@ -287,7 +324,7 @@ class Viewport:
         self.uploaded_scalp=self.scalp
         if not same:
             for vao,buffers,*_ in self.uploaded:
-                DeleteBuffers(5,buffers)
+                DeleteBuffers(6,buffers)
                 DeleteVertexArrays(1,C.byref(vao))
         previous=self.uploaded
         self.uploaded=[]
@@ -305,10 +342,10 @@ class Viewport:
                 elements=np.ascontiguousarray(faces,dtype='u4')
                 count=elements.size
                 vao=U()
-                buffers=(U*5)()
+                buffers=(U*6)()
                 GenVertexArrays(1,C.byref(vao))
                 BindVertexArray(vao)
-                GenBuffers(5,buffers)
+                GenBuffers(6,buffers)
                 BindBuffer(0x8892,buffers[0])
                 BufferData(0x8892,data.nbytes,data.ctypes.data,usage)
                 BindBuffer(0x8893,buffers[1])
@@ -327,6 +364,11 @@ class Viewport:
                     BufferData(0x8892,rest.nbytes,rest.ctypes.data,0x88E4)
                     EnableVertexAttribArray(5)
                     VertexAttribPointer(5,rest.shape[1],0x1406,0,rest.shape[1]*4,None)
+                if i==0 and self.eye_coordinates is not None and len(self.eye_coordinates)==len(vertices):
+                    BindBuffer(0x8892,buffers[5])
+                    BufferData(0x8892,self.eye_coordinates.nbytes,self.eye_coordinates.ctypes.data,0x88E4)
+                    EnableVertexAttribArray(6)
+                    VertexAttribPointer(6,3,0x1406,0,12,None)
                 if i==0 and coordinates is not None and len(coordinates)==len(vertices):
                     BindBuffer(0x8892,buffers[2])
                     BufferData(0x8892,coordinates.nbytes,coordinates.ctypes.data,0x88E4)
@@ -384,11 +426,16 @@ class Viewport:
         ActiveTexture(0x84C2)
         BindTexture(0x0DE1,self.detail_texture)
         Uniform1i(Location(self.program,b'skinDetail'),2)
+        ActiveTexture(0x84C3)
+        BindTexture(0x0DE1,self.eye_texture)
+        Uniform1i(Location(self.program,b'eyeAtlas'),3)
         ActiveTexture(0x84C0)
         Uniform1i(Location(self.program,b'brush'),0)
         for i,((vao,_,count),((vertices,faces),rgb,alpha)) in enumerate(zip(self.uploaded,self.layers)):
             Uniform1i(Location(self.program,b'skin'),int(i==0 and self.skin is not None and len(self.skin)==len(vertices)))
-            Uniform1i(Location(self.program,b'detailed'),int(i==0 and self.skin_detail is not None))
+            Uniform1i(Location(self.program,b'detailed'),int(i==0 and self.skin_detail is not None and self.skin_fine))
+            Uniform1i(Location(self.program,b'hasFreckles'),int(i==0 and self.skin_detail is not None))
+            Uniform1i(Location(self.program,b'hasEyes'),int(i==0 and self.eye_atlas is not None and self.eye_coordinates is not None))
             Uniform1i(Location(self.program,b'hasScalp'),int(i==0 and self.scalp is not None and len(self.scalp.coordinates)==len(vertices)))
             Uniform1i(Location(self.program,b'groom'),int(self.finish is not None and faces is self.finish.faces))
             if alpha<1:

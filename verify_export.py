@@ -21,6 +21,9 @@ assert meshes[0].data.attributes.get('Skin rest coordinates')
 assert meshes[0].data.attributes.get('Scalp look coordinates')
 assert bpy.data.images['Baked scalp roots and skin'].packed_file
 assert bpy.data.images['Baked skin microstructure'].packed_file
+assert bpy.data.images['Wallaby eye material'].packed_file
+assert meshes[0].data.attributes.get('Eye projection')
+assert {p.material_index for p in meshes[0].data.polygons}=={0,1,2}
 assert meshes[0].data.materials[0].node_tree.nodes.get('Bump')
 assert bpy.context.scene.world.node_tree.nodes.get('Environment Texture').image.packed_file
 assert bpy.context.scene.render.engine=='CYCLES'

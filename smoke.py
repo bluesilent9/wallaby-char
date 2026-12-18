@@ -237,9 +237,14 @@ def tick():
     if phase==0:
         assert not window.opengl_error,window.status.get_text()
         assert window.stage_key=='skin' and window.sidebar_stack.get_visible_child_name()=='skin'
-        assert window.stage_available=={'anatomy','hair','skin','poses'}
+        assert window.stage_available=={'anatomy','hair','skin','eyes','poses'}
         assert window.model.skin.shape==(len(window.model[0]),4)
-        assert np.ptp(window.model.skin[:,0])<1e-6 and window.view.skin is window.model.skin
+        regular=window.model.material_coordinates[:,2]==0
+        special=~regular
+        assert np.ptp(window.model.skin[regular,0])<1e-6 and window.view.skin is window.model.skin
+        assert np.any(special)
+        assert np.allclose(window.model.skin[special,:3],(1-np.array(window.chosen_colour()))**2.2)
+        assert window.eye_buttons[None].get_active()
         tone=window.chosen_colour()
         window.all_colours.set_active(True)
         assert np.allclose(tone,window.chosen_colour())
@@ -248,9 +253,12 @@ def tick():
         window.all_colours.set_active(False)
         assert np.allclose(window.chosen_colour(),tone)
         window.freckles_enabled.set_active(True)
-        assert window.freckles.get_sensitive() and np.ptp(window.model.skin[:,0])>0
+        assert window.freckles.get_sensitive() and np.allclose(window.skin_rest[:,3],.24)
+        window.freckles.set_value(100)
+        assert np.allclose(window.skin_rest[:,3],1.)
+        assert window.view.skin_detail is not None
         window.reset_features(None)
-        assert np.ptp(window.model.skin[:,0])<1e-6
+        assert np.ptp(window.model.skin[regular,0])<1e-6 and not window.skin_rest[:,3].any()
         window.paint_buttons['mole'].set_active(True)
         width,height=window.gl.get_allocated_width(),window.gl.get_allocated_height()
         view,projection=window.view.orbit.matrices(width,height)
@@ -261,6 +269,10 @@ def tick():
         event=SimpleNamespace(x=pixel[0],y=pixel[1],button=1)
         assert window.paint_at(window.gl,event)
         assert len(window.skin_stamps)==1
+        window.paint_buttons['freckles'].set_active(True)
+        assert window.paint_at(window.gl,event)
+        assert window.skin_rest[:,3].max()>.15
+        assert window.skin_rest[:,3].min()==0
         window.brush_pointer=(window.gl,*pixel)
         window.refresh_brush()
         assert window.view.brush.shape==(96,3)
@@ -278,8 +290,22 @@ def tick():
         assert np.ptp(window.model.skin[:,0])>.02
         window.cycle_stage(1)
         assert window.stage_key=='hair'
+        assert np.all(window.skin_rest[window.model.material_coordinates[:,2]>0,3]==0)
         window.cycle_stage(1)
-        assert window.stage_key=='poses'
+        assert window.stage_key=='eyes' and window.stage_titles['eyes']=='Stage 4: Eyes'
+        window.eye_buttons['blue'].set_active(True)
+        assert window.eye_image.shape==(128,128,4) and not window.eye_generated
+        window.start_eyes(None)
+        phase=11
+    elif phase==11:
+        if window.eye_job is not None:
+            return True
+        assert window.eye_generated and window.eye_image.shape==(512,512,4)
+        window.cycle_stage(1)
+        assert window.stage_key=='poses' and window.stage_titles['poses']=='Stage 7: Poses'
+        window.open_settings(window.viewport_settings)
+        assert window.settings_popover.get_relative_to() is window.viewport_settings
+        window.settings_popover.popdown()
         window.show_stage_panel('hair')
         window.open_hairstyles()
         assert len(window.hair_buttons)==20 and not window.hair_visibility.get_active()
@@ -296,6 +322,7 @@ def tick():
         window.hair_visibility.set_active(True)
         actual_length=np.linalg.norm(np.diff(window.groom.points,axis=1),axis=2).sum(axis=1)
         assert np.allclose(actual_length,1.,atol=1e-6)
+        assert np.isfinite(window.hair_layers[0][0][0]).all()
         window.hair_buttons['bald'].set_active(True)
         assert window.hair_job is not None
         assert 0<window.progress.get_fraction()<1

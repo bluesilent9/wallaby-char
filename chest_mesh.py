@@ -114,7 +114,7 @@ def transfer_attributes(vertices, faces, new_vertices, new_faces, weights, uv):
     difference = new_vertices[new_faces][:,:,None]-source_triangles[:,None]
     closest = np.einsum('...i,...i->...',difference,difference).argmin(axis=2)
     uv_out = uv[uv_source[:,None],closest]
-    return transferred.astype('f4'),uv_out.astype('f4')
+    return transferred.astype('f4'),uv_out.astype('f4'),uv_source
 
 
 def regularize_reference(points, cells, skin, nipple_nodes):
@@ -595,7 +595,7 @@ def rounded_chest(vertices, faces, uv, weights, stature, cup_volume_l, arm_influ
     points = np.column_stack([np.interp(coordinate,np.arange(len(axis)),axis)
                               for coordinate,axis in zip(points[:,::-1].T,axes)])
     points,tris=preserve_anatomical_detail(points,tris,vertices,faces,stature)
-    mapped_weights,mapped_uv=transfer_attributes(vertices,faces,points,tris,weights,uv)
+    mapped_weights,mapped_uv,source_faces=transfer_attributes(vertices,faces,points,tris,weights,uv)
     # The nearest old skin at contact can belong to the moving arm.
     # Bind the reconstructed tissue using the fields that produced it.
     body_distance,body_normal=sample_contact(before,points,arm_origin,step)
@@ -611,4 +611,4 @@ def rounded_chest(vertices, faces, uv, weights, stature, cup_volume_l, arm_influ
     wall_indices=np.flatnonzero(front_wall)
     contact=(underside.astype('f4'),share.astype('f4'),wall_indices,
              body_normal[wall_indices].astype('f4'),body_distance.astype('f4'))
-    return points.astype('f4'),tris.astype('i4'),mapped_uv,mapped_weights,contact
+    return points.astype('f4'),tris.astype('i4'),mapped_uv,mapped_weights,contact,source_faces

@@ -9,6 +9,7 @@ print(v.min(0),v.max(0))
 print([(m.name if m else None, sum(p.material_index==i for p in me.polygons)) for i,m in enumerate(me.materials)])
 print(v[np.argmax(v[:,2])])
 faces=np.array([t.vertices[:] for t in me.loop_triangles],dtype='i4')
+material_regions=np.array([me.polygons[t.polygon_index].material_index for t in me.loop_triangles],dtype='u1')
 uv_layer=me.uv_layers.active
 uv=np.array([[tuple(uv_layer.data[i].uv) for i in t.loops] for t in me.loop_triangles],dtype='f4')
 # Remove unused vertices while preserving per-corner UV seams.
@@ -32,4 +33,4 @@ for name,ids,values in unpack(catalog/'weights'/'gaming.npz'):
     weight_maps.append(row[used])
 np.savez_compressed(Path(target).resolve(),vertices=v[used],faces=indices.reshape(-1,3).astype('i4'),uv=uv,
                     landmarks=np.stack(list(landmarks.values())),landmark_names=np.array(list(landmarks)),
-                    weights=np.stack(weight_maps,axis=1),weight_names=np.array(weight_names))
+                    weights=np.stack(weight_maps,axis=1),weight_names=np.array(weight_names),material_regions=material_regions)

@@ -1,6 +1,6 @@
 """Rest-space skin design, interactive feature stamps, and material baking."""
 from dataclasses import dataclass
-from colorsys import hsv_to_rgb
+from functools import lru_cache
 import numpy as np
 from scipy.ndimage import gaussian_filter
 from scipy.spatial import cKDTree
@@ -70,13 +70,20 @@ def complexion(model,config,colour,freckles,stamps,detail=False,progress=None,ca
     report(25,'Generating regional freckles')
     rng=np.random.default_rng(73021)
     noise=rng.random(len(vertices))
-    speckle=np.clip((noise-(1.-.29*freckles))/.14,0,1)
-    distribution=np.clip((.75*cheek+.85*nose)*freckles,0,1)
+    if detail:
+        # Ephelides cluster on sun-exposed areas. Keep a lower baseline
+        # everywhere else, with more on the face, shoulders, arms and shins.
+        shoulder=np.exp(-((z/h-.79)/.10)**2)*np.clip(abs(x)/(.16*h),0,1)
+        arm=np.clip((abs(x)/h-.075)/.17,0,1)*np.clip((z/h-.45)/.22,0,1)
+        upper=np.exp(-((z/h-.78)/.11)**2)*.65
+        shin=np.exp(-((z/h-.18)/.16)**2)*.45
+        face=np.clip(cheek+nose,0,1)
+        exposure=np.maximum.reduce((.17+np.zeros_like(z),.90*shoulder,.9*arm,upper,shin,face))
+        distribution=np.clip(exposure*freckles,0,1)
+    else:
+        distribution=np.full(len(vertices),freckles)
     if feature_mask is not None:
         feature_mask[:]=distribution
-    else:
-        natural=(.75*cheek+.85*nose)*speckle
-        colour_map*=1.-natural[:,None]*np.array((.33,.49,.59))
     report(40,'Applying painted skin features')
     tree=cKDTree(vertices) if stamps else None
     for index,stamp in enumerate(stamps):
@@ -93,7 +100,8 @@ def complexion(model,config,colour,freckles,stamps,detail=False,progress=None,ca
         falloff*=np.exp(-(depth/max(radius*.38,.003))**2)
         if stamp.kind=='freckles':
             if feature_mask is not None:
-                feature_mask[ids]=np.maximum(feature_mask[ids],falloff*.9)
+                patch=np.clip(falloff*4,0,1)
+                feature_mask[ids]=np.maximum(feature_mask[ids],patch)
             else:
                 effect=falloff*np.clip((noise[ids]-.56)*3.,0,1)
                 colour_map[ids]*=1.-effect[:,None]*np.array((.42,.56,.65))
@@ -121,6 +129,13 @@ def complexion(model,config,colour,freckles,stamps,detail=False,progress=None,ca
             roughness[ids]+=effect*.07
         if index%5==0:
             report(40+int(20*(index+1)/max(1,len(stamps))),'Applying painted skin features')
+    special=getattr(model,'material_coordinates',None)
+    if special is not None:
+        selected=special[:,2]>0
+        colour_map[selected]=linear_colour(1.-np.asarray(colour))
+        roughness[selected]=.48
+        if detail and feature_mask is not None:
+            feature_mask[selected]=0.
     result=np.ascontiguousarray(np.column_stack((np.clip(colour_map,0,1),
                                                   np.clip(roughness,.25,.78))),dtype='f4')
     report(65,'Preparing skin material')
@@ -132,6 +147,11 @@ def bake_skin(model,config,colour,freckles,stamps,scalp_mask,progress,cancelled)
     pigment=complexion(model,config,colour,freckles,stamps,True,progress,cancelled,scalp_mask,mask)
     if scalp_mask is not None:
         mask*=1.-scalp_mask
+    tile=skin_tile(progress,cancelled)
+    return pigment,tile,mask
+
+
+def skin_tile(progress=lambda *_:None,cancelled=lambda:False):
     # Tileable, high-resolution microstructure in metric rest coordinates.
     # Channels: melanin modulation, roughness variation, pore height, freckle pattern.
     rng=np.random.default_rng(7314)
@@ -148,20 +168,25 @@ def bake_skin(model,config,colour,freckles,stamps,scalp_mask,progress,cancelled)
     if cancelled():
         raise InterruptedError()
     spots=np.zeros((size,size),dtype='f4')
-    for _ in range(215):
+    for _ in range(1500):
         cy,cx=rng.integers(0,size,2)
-        radius=rng.uniform(1.5,7.5)
+        radius=rng.uniform(2.0,10.0)
         extent=int(np.ceil(radius*2.4))
         offset=np.arange(-extent,extent+1)
         ry,rx=np.meshgrid(offset,offset,indexing='ij')
         patch=np.exp(-((rx/radius)**2+(ry/(radius*rng.uniform(.65,1.35)))**2)*1.8)
-        patch*=rng.uniform(.35,1.)
+        patch*=rng.uniform(.36,1.)
         indices=np.ix_((cy+offset)%size,(cx+offset)%size)
         spots[indices]=np.maximum(spots[indices],patch)
     image=np.stack((signal,np.clip(.55+.27*(detail-.5),0,1),detail,spots),axis=2)
     tile=np.ascontiguousarray(np.round(image*255),dtype=np.uint8)
     progress(96,'Finalising skin material maps')
-    return pigment,tile,mask
+    return tile
+
+
+@lru_cache(maxsize=1)
+def preview_tile():
+    return skin_tile()
 
 
 def skin_texture(model,config,scalp_mask=None):

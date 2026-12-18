@@ -484,6 +484,14 @@ def generate(c, report, cancelled=lambda:False):
         weights=skinning(joints,data['weight_names'],data['weights'],vertices)
         faces=data['faces']
         uv=data['uv']
+        regions=data['material_regions']
+        # Lip skin is contiguous with the face; label its fitted anatomical footprint.
+        centers=original[faces].mean(axis=1)
+        mouth=original[faces[regions==8]].reshape(-1,3)
+        z0=mouth[:,2].mean()
+        lip=((centers[:,0]/.030)**2+((centers[:,2]-z0)/.012)**2<1.)
+        lip &= centers[:,1]<mouth[:,1].min()+.012
+        regions[(regions==0)&lip]=10
     thorax=Thorax(c)
     bones=skeleton_mesh(c,joints,thorax)
     report(22,'Skeleton',[(bones,PALETTE[0],1.)])
@@ -509,9 +517,13 @@ def generate(c, report, cancelled=lambda:False):
                                c.skin_stretch/100,TISSUE_PRESETS[c.profile],thorax,cancelled)
         if result is None:
             return None
-        bulk,faces,uv,weights,underside_contact = result
-    report(87,'Settled skin and rig',[(bones,PALETTE[0],1.),((bulk,faces),PALETTE[3],.28)])
+        bulk,faces,uv,weights,underside_contact,source_faces = result
+        regions=regions[source_faces]
+    # Publish the completed surface together with its material classification.
+    report(87,'Settled skin and rig',[(bones,PALETTE[0],1.)])
     if not np.isfinite(bulk).all():
         raise ValueError('The surface did not converge to finite coordinates.')
     if cancelled(): return None
-    return CharacterMesh((bulk.astype('f4'),faces,uv,joints,weights),underside_contact)
+    model=CharacterMesh((bulk.astype('f4'),faces,uv,joints,weights),underside_contact)
+    model.material_regions=regions
+    return model

@@ -22,7 +22,8 @@ import numpy as np
 from engine import ASSETS, Config, LIMITS, PALETTE, PROFILES, draft_skeleton, feasible, generate, masses
 from viewport import Viewport, vertex_data, brush_hit, brush_ring
 from hair import DEFAULT_COLOUR, Groom, HairFinish, ScalpBake, SkinContact, draw_style_icon, growth_map, hair_colour, styles, BUILTIN_STYLES
-from skin import DEFAULT_TONE, FEATURES, Stamp, natural_colour, complexion, bake_skin
+from skin import DEFAULT_TONE, FEATURES, Stamp, natural_colour, complexion, bake_skin, preview_tile
+from eyes import COLOURS as EYE_COLOURS, material_coordinates, eye_atlas
 from colorsys import rgb_to_hsv, hsv_to_rgb
 from tissue_widget import DragSlider, TissuePreview
 from motion import GAITS, GAIT_KEYS, LABELS, POSES, MotionRig, gait_period
@@ -143,6 +144,10 @@ class Builder(Gtk.Window):
         self.hair_colour=hair_colour(DEFAULT_COLOUR)
         self.groom=None
         self.hair_layers=[]
+        self.eye_job=None
+        self.eye_choice=None
+        self.eye_image=None
+        self.eye_generated=False
         self.skin_job=None
         self.skin_stamps=[]
         self.skin_detail=None
@@ -279,11 +284,13 @@ class Builder(Gtk.Window):
         self.sidebar_stack.add_named(picker,'hairstyles')
         self.hair_buttons={}
         self.skin_panel=self.create_skin_panel()
+        self.eye_panel=self.create_eye_panel()
         self.motion_panel=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=9)
         self.motion_panel.get_style_context().add_class('panel')
         for key,title,content in (
                 ('anatomy','Stage 1: Anatomy',anatomy_body),('skin','Stage 2: Skin',self.skin_panel),
-                ('hair','Stage 3: Hair',self.hair_panel),('poses','Stage 4: Poses',self.motion_panel)):
+                ('hair','Stage 3: Hair',self.hair_panel),('eyes','Stage 4: Eyes',self.eye_panel),
+                ('poses','Stage 7: Poses',self.motion_panel)):
             self.stage_titles[key]=title
             if content is None:
                 content=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,border_width=12)
@@ -410,6 +417,12 @@ class Builder(Gtk.Window):
         right.add_overlay(self.empty)
         right.set_overlay_pass_through(self.empty,True)
         self.create_sidebar(right)
+        self.viewport_settings=self.icon_button('settings','Render settings',self.open_settings)
+        self.viewport_settings.set_halign(Gtk.Align.END)
+        self.viewport_settings.set_valign(Gtk.Align.START)
+        self.viewport_settings.set_margin_top(12)
+        self.viewport_settings.set_margin_end(12)
+        right.add_overlay(self.viewport_settings)
         right.connect('size-allocate',self.sidebar_viewport_resized)
         self.sidebar_title.set_text(self.stage_titles[self.stage_key])
         self.set_motion_stages(False)
@@ -483,10 +496,12 @@ class Builder(Gtk.Window):
         artwork.queue_draw()
 
     def open_settings(self,button):
+        self.settings_popover.set_relative_to(button)
+        self.settings_popover.set_position(Gtk.PositionType.BOTTOM if button is self.viewport_settings else Gtk.PositionType.TOP)
         self.mode_buttons[self.view_mode].set_active(True)
         anchor=Gdk.Rectangle()
         anchor.x=button.get_allocated_width()//2
-        anchor.y=button.get_allocated_height()-32
+        anchor.y=button.get_allocated_height()//2
         anchor.width=1
         anchor.height=1
         self.settings_popover.set_pointing_to(anchor)
@@ -593,6 +608,16 @@ class Builder(Gtk.Window):
                 cr.move_to(9+x*3-y*2,9+y*3+x*2)
                 cr.line_to(9+x*6,9+y*6)
                 cr.line_to(9+x*3+y*2,9+y*3-x*2)
+        elif kind=='settings':
+            for cx,cy,r in ((7,7,4.0),(12.5,12.5,2.8)):
+                cr.arc(cx,cy,r,0,2*np.pi)
+                cr.stroke()
+                for angle in np.arange(8)*np.pi/4:
+                    cr.move_to(cx+r*np.cos(angle),cy+r*np.sin(angle))
+                    cr.line_to(cx+(r+1.8)*np.cos(angle),cy+(r+1.8)*np.sin(angle))
+                cr.stroke()
+                cr.arc(cx,cy,r*.30,0,2*np.pi)
+                cr.stroke()
         elif kind=='close':
             for x in (5,13):
                 cr.move_to(x,5)
@@ -648,6 +673,124 @@ class Builder(Gtk.Window):
         if isinstance(stored,list) and len(stored)==3 and all(type(x) is int for x in stored):
             return tuple(stored)
         return None
+
+    def update_surface_material(self):
+        mask=self.skin_rest[:,3] if self.skin_rest is not None and self.skin_rest.shape[1]==4 else None
+        tile=self.skin_detail
+        if tile is None and mask is not None and mask.any():
+            tile=preview_tile()
+        self.view.set_skin(self.model.skin,self.skin_rest,tile,fine=self.skin_generated)
+        self.view.set_eyes(self.model.material_coordinates,self.eye_image)
+
+    def create_eye_panel(self):
+        box=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=8,border_width=10)
+        box.get_style_context().add_class('panel')
+        grid=Gtk.Grid(column_spacing=6,row_spacing=6,column_homogeneous=True)
+        self.eye_buttons={}
+        group=None
+        for index,(key,(title,colour)) in enumerate(((None,('Unset',None)),*EYE_COLOURS.items())):
+            button=Gtk.RadioButton.new_from_widget(group)
+            if group is None:
+                group=button
+            button.set_mode(False)
+            button.get_style_context().add_class('motion-tile')
+            tile=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=4)
+            icon=Gtk.DrawingArea(height_request=62)
+            icon.connect('draw',self.draw_eye_icon,colour)
+            tile.pack_start(icon,False,False,0)
+            tile.pack_start(Gtk.Label(label=title),False,False,0)
+            button.add(tile)
+            button.connect('toggled',self.select_eyes,key)
+            grid.attach(button,index%2,index//2,1,1)
+            self.eye_buttons[key]=button
+        box.pack_start(grid,False,False,0)
+        self.generate_eyes_button=Gtk.Button(label='Generate eyes')
+        self.generate_eyes_button.get_style_context().add_class('suggested-action')
+        self.generate_eyes_button.set_sensitive(False)
+        self.generate_eyes_button.connect('clicked',self.start_eyes)
+        box.pack_start(self.generate_eyes_button,False,False,0)
+        return box
+
+    @staticmethod
+    def draw_eye_icon(widget,cr,colour):
+        cr.translate(widget.get_allocated_width()/2,31)
+        cr.set_line_width(2)
+        if colour is None:
+            cr.set_source_rgb(.82,.91,.96)
+            cr.arc(0,0,19,0,2*np.pi)
+            cr.stroke()
+            cr.move_to(-13,-13)
+            cr.line_to(13,13)
+            cr.stroke()
+        else:
+            cr.set_source_rgb(.96,.94,.91)
+            cr.arc(0,0,23,0,2*np.pi)
+            cr.fill()
+            cr.set_source_rgb(*colour)
+            cr.arc(0,0,13,0,2*np.pi)
+            cr.fill()
+            cr.set_source_rgb(.025,.025,.025)
+            cr.arc(0,0,5,0,2*np.pi)
+            cr.fill()
+            cr.set_source_rgb(1,1,1)
+            cr.arc(-3,-5,2,0,2*np.pi)
+            cr.fill()
+        return False
+
+    def cancel_eyes(self):
+        if self.eye_job is not None:
+            self.eye_job.set()
+            self.eye_job=None
+            self.generate_eyes_button.set_sensitive(self.eye_choice is not None)
+
+    def select_eyes(self,button,key):
+        if not button.get_active() or self.model is None:
+            return
+        self.cancel_eyes()
+        self.eye_choice=key
+        self.eye_generated=False
+        self.eye_image=eye_atlas(key) if key is not None else None
+        self.generate_eyes_button.set_sensitive(key is not None)
+        self.invalidate_preview()
+        self.update_surface_material()
+        self.stack.set_visible_child_name('gl')
+        self.gl.queue_render()
+        self.export.set_sensitive(self.can_export())
+
+    def start_eyes(self,_button):
+        if self.model is None or self.eye_choice is None or self.eye_job is not None:
+            return
+        job=threading.Event()
+        self.eye_job=job
+        model,key=self.model,self.eye_choice
+        self.generate_eyes_button.set_sensitive(False)
+        self.export.set_sensitive(False)
+        self.invalidate_preview()
+        self.set_status(10,'Generating iris, sclera and pupil')
+        def worker():
+            try:
+                atlas=eye_atlas(key,True)
+                GLib.idle_add(self.eyes_complete,job,model,atlas,None)
+            except Exception as error:
+                GLib.idle_add(self.eyes_complete,job,model,None,str(error))
+        threading.Thread(target=worker,daemon=True).start()
+
+    def eyes_complete(self,job,model,atlas,error):
+        if self.eye_job is not job or model is not self.model or job.is_set():
+            return False
+        self.eye_job=None
+        self.generate_eyes_button.set_sensitive(True)
+        if error:
+            self.set_status(0,f'Eye generation failed · {error}')
+        else:
+            self.eye_image=atlas
+            self.eye_generated=True
+            self.update_surface_material()
+            self.set_status(100,'Eye material ready')
+            self.gl.queue_render()
+            self.queue_preview()
+        self.export.set_sensitive(self.can_export())
+        return False
 
     def create_skin_panel(self):
         box=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=9,border_width=12)
@@ -780,13 +923,14 @@ class Builder(Gtk.Window):
         self.cancel_skin()
         self.skin_generated=False
         self.skin_detail=None
-        self.skin_rest=self.model[0]
         self.invalidate_preview()
         self.skin_swatch.queue_draw()
+        mask=np.zeros(len(self.model[0]),dtype='f4')
         self.model.skin=complexion(self.model,self.model_config,self.chosen_colour(),
                                     self.freckles.get_value()/100 if self.freckles_enabled.get_active() else 0,
-                                    self.skin_stamps)
-        self.view.set_skin(self.model.skin,self.model[0],None)
+                                    self.skin_stamps,feature_mask=mask)
+        self.skin_rest=np.ascontiguousarray(np.column_stack((self.model[0],mask)),dtype='f4')
+        self.update_surface_material()
         self.stack.set_visible_child_name('gl')
         self.gl.queue_render()
         self.export.set_sensitive(self.can_export())
@@ -910,7 +1054,7 @@ class Builder(Gtk.Window):
             self.model.skin,self.skin_detail,mask=material
             self.skin_rest=np.ascontiguousarray(np.column_stack((self.model[0],mask)),dtype='f4')
             self.skin_generated=True
-            self.view.set_skin(self.model.skin,self.skin_rest,self.skin_detail)
+            self.update_surface_material()
             self.set_status(100,'Skin material ready')
             self.gl.queue_render()
             self.queue_preview()
@@ -1080,6 +1224,8 @@ class Builder(Gtk.Window):
             adjustment.set_value(adjustment.get_lower())
         for arrow in self.stage_arrows:
             arrow.set_sensitive(len(self.stage_available)>1)
+        if key!='anatomy':
+            self.queue_preview()
 
     def cycle_stage(self,delta):
         if not self.hair_menu and self.distribution_kind is None:
@@ -1512,7 +1658,7 @@ class Builder(Gtk.Window):
             self.queue_preview()
 
     def draw_character(self,vertices):
-        self.view.set_skin(self.model.skin,self.skin_rest,self.skin_detail)
+        self.update_surface_material()
         self.view.set_scalp(self.styled_scalp if self.hair_visibility.get_active() else None,
                             self.hair_colour)
         faces=self.model[1]
@@ -1784,6 +1930,7 @@ class Builder(Gtk.Window):
             return
         self.draft_config=self.config
         self.cancel_skin()
+        self.cancel_eyes()
         self.cancel_hair()
         self.stop_motion()
         self.invalidate_preview()
@@ -1792,6 +1939,7 @@ class Builder(Gtk.Window):
 
     def show_draft(self):
         self.view.set_skin(None)
+        self.view.set_eyes()
         self.view.set_scalp(None,self.hair_colour)
         c=self.config
         self.view.orbit.height=c.height/100
@@ -1808,7 +1956,7 @@ class Builder(Gtk.Window):
     def can_export(self):
         return (not self.busy and self.model is not None and self.config==self.model_config
                 and self.job is None and self.hair_job is None and self.hair_adjustment is None
-                and self.skin_job is None)
+                and self.skin_job is None and self.eye_job is None)
 
     def set_busy(self,value):
         self.busy=value
@@ -1830,6 +1978,7 @@ class Builder(Gtk.Window):
             self.set_status(0,'The configuration exceeds the body mass or chest envelope limit.')
             return
         self.cancel_skin()
+        self.cancel_eyes()
         self.generation=threading.Event()
         token=self.generation
         self.view.orbit.height=config.height/100
@@ -1850,6 +1999,7 @@ class Builder(Gtk.Window):
         self.model=None
         self.model_config=None
         self.view.set_skin(None)
+        self.view.set_eyes()
         self.stack.set_visible_child_name('gl')
         self.set_busy(True)
         self.set_status(0,'Preparing anatomy')
@@ -1864,7 +2014,10 @@ class Builder(Gtk.Window):
                 bare=None
                 raw=None
                 if model is not None and not token.is_set():
-                    stage(92,'Preparing scalp and hair roots',[((model[0],model[1]),PALETTE[3],1.)])
+                    model.material_coordinates=material_coordinates(model)
+                    model.skin=complexion(model,config,natural_colour(DEFAULT_TONE),0,())
+                    GLib.idle_add(self.show_initial_surface,token,model)
+                    token.wait(.02)
                     roots=growth_map(model,config.sex)
                     bare=ScalpBake.make(roots,BUILTIN_STYLES['bald'])
 
@@ -1875,6 +2028,15 @@ class Builder(Gtk.Window):
             except Exception as error:
                 GLib.idle_add(self.completed,token,config,None,str(error))
         threading.Thread(target=go,daemon=True).start()
+
+    def show_initial_surface(self,token,model):
+        if self.generation is token and not token.is_set():
+            self.set_status(92,'Preparing scalp and hair roots')
+            self.view.set_skin(model.skin,model[0],None,fine=False)
+            self.view.set_eyes(model.material_coordinates)
+            self.view.update_layers([((model[0],model[1]),natural_colour(DEFAULT_TONE),1.)])
+            self.gl.queue_render()
+        return False
 
     def show_stage(self,token,number,label,layers):
         if self.generation is token and not token.is_set():
@@ -1891,6 +2053,11 @@ class Builder(Gtk.Window):
             self.draft_config=None
             self.model=model
             self.model_config=config
+            self.eye_choice=None
+            self.eye_image=None
+            self.eye_generated=False
+            self.eye_buttons[None].set_active(True)
+            self.generate_eyes_button.set_sensitive(False)
             self.reset_skin_for_model()
             self.motion=MotionRig(model,config)
             self.hair_growth=roots
@@ -1927,6 +2094,7 @@ class Builder(Gtk.Window):
     def close(self,_window):
         self.stop_motion()
         self.cancel_skin()
+        self.cancel_eyes()
         self.cancel_build()
         self.motion_executor.shutdown(wait=False,cancel_futures=True)
         self.cancel_hair()
@@ -2060,7 +2228,7 @@ class Builder(Gtk.Window):
         if (self.view_mode!='path' or self.pages.get_visible_child_name()!='editor' or self.busy
                 or self.model is None or self.model_config!=self.config
                 or self.hair_job is not None or self.hair_adjustment is not None
-                or self.skin_job is not None or not self.skin_generated or self.paint_enabled()
+                or self.skin_job is not None or self.eye_job is not None or (self.stage_key=='skin' and not self.skin_generated) or self.paint_enabled()
                 or self.motion_timer is not None or self.motion_job is not None):
             return
         if self.preview_job is not None:
@@ -2069,8 +2237,8 @@ class Builder(Gtk.Window):
 
     def start_preview(self):
         self.preview_job=None
-        if (self.view_mode=='path' and self.model is not None and self.skin_generated
-                and self.skin_job is None and not self.paint_enabled() and self.model_config==self.config and self.motion_timer is None and self.motion_job is None):
+        if (self.view_mode=='path' and self.model is not None and (self.skin_generated or self.stage_key!='skin')
+                and self.eye_job is None and self.skin_job is None and not self.paint_enabled() and self.model_config==self.config and self.motion_timer is None and self.motion_job is None):
             if self.drag_moved or self.job:
                 self.queue_preview()
             else:
@@ -2129,6 +2297,10 @@ class Builder(Gtk.Window):
         model_config=self.model_config
         skin=self.model.skin
         skin_detail=self.skin_detail
+        preview_freckles=preview_tile() if skin_detail is None and self.skin_rest is not None and self.skin_rest.shape[1]==4 and self.skin_rest[:,3].any() else None
+        material_coords=self.model.material_coordinates
+        material_regions=self.model.material_regions
+        eye_image=self.eye_image
         rest_skin=self.model[0]
         skin_mask=self.skin_rest[:,3] if self.skin_rest is not None and self.skin_rest.shape[1]==4 else None
         hair_layers=tuple(self.hair_layers)
@@ -2151,9 +2323,16 @@ class Builder(Gtk.Window):
                     folder=Path(job_dir)
                     mesh=folder/'mesh.npz'
                     payload={'vertices':v,'faces':f,'skin':skin,'skin_rest':rest_skin}
+                    payload['material_coordinates']=material_coords
+                    payload['material_regions']=material_regions
+                    if eye_image is not None:
+                        payload['eye_atlas']=eye_image
                     if skin_detail is not None:
                         payload['skin_detail']=skin_detail
+                    if skin_mask is not None:
                         payload['skin_mask']=skin_mask
+                    if preview_freckles is not None:
+                        payload['preview_freckles']=preview_freckles
                     if scalp is not None:
                         payload.update(scalp_atlas=scalp.image,scalp_coordinates=scalp.coordinates)
                     if mode=='export':

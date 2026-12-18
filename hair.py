@@ -386,7 +386,7 @@ class Groom:
         self.last_time=None
         self.tied=self.cut in ('pony','bun','braid')
         self.rest,self.length,self.pin=self.shape()
-        self.mesh_faces=self.make_faces()
+        self.mesh_faces=self.make_faces(points=2*SEGMENTS+1 if style=='raw' else SEGMENTS+1)
         self.accessory_faces=None
         self.accessory_rest=None
         if self.tied:
@@ -684,10 +684,7 @@ class Groom:
             count=3 if self.tied else 2
             dt=np.clip((now-self.last_time)/count,.003,.018)
         lower=min(points[:,:,2].min(),goal[:,:,2].min())-.05
-        if self.style=='raw':
-            contact=SkinContact(packed,lower)
-        else:
-            contact=SkinContact(packed,lower,self.skin_faces,self.contact_topology())
+        contact=SkinContact(packed,lower,self.skin_faces,self.contact_topology())
         mobility=np.ones(SEGMENTS+1)
         mobility[:self.pin]=0.
         style_hold=.055 if self.style=='raw' else .28
@@ -735,7 +732,7 @@ class Groom:
                         free+=contact.correction(flat,.0025).reshape(free.shape)
             points[:,0]=roots
         if self.style=='raw':
-            self.enforce_uncut_length(points,contact)
+            self.enforce_uncut_length(points,contact,rotation)
         else:
             free=points[:,1:]
             exact=contact.triangle_correction(free.reshape(-1,3),.0026).reshape(free.shape)
@@ -792,7 +789,7 @@ class Groom:
         faces=np.concatenate((np.stack((a,b,c),-1),np.stack((a,c,d),-1))).reshape(-1,3)
         return vertices.astype('f4'),faces
 
-    def enforce_uncut_length(self, points, contact):
+    def enforce_uncut_length(self, points, contact, rotation):
         # Reconstruct each inextensible link on its radius sphere. At
         # contact, keep the direction on the allowed side of the local
         # skin plane while retaining the pre-projection tangential motion.
@@ -805,6 +802,12 @@ class Groom:
             root=points[:,index]
             obstacle=normal[:,index]
             direction=normalized(targets[:,index]-root)
+            if index==0:
+                # A growing fibre must leave its actual follicle outward
+                # before gravity pulls the free length down.
+                outward=self.normals@rotation
+                dot=np.sum(direction*outward,axis=1,keepdims=True)
+                direction=normalized(direction+outward*np.maximum(.38-dot,0.))
             length=self.length[:,index,None]
             target_dot=np.sum(direction*obstacle,axis=1,keepdims=True)
             clearance=np.sum((root-surface[:,index])*obstacle,axis=1,keepdims=True)
@@ -822,6 +825,13 @@ class Groom:
             lo=np.minimum(sample.astype(int),SEGMENTS-1)
             alpha=(sample-lo)[None,:,None]
             points=points[:,lo]*(1-alpha)+points[:,lo+1]*alpha
+        if self.style=='raw':
+            # Resolve rendered fibres at half-link intervals, retaining
+            # the original one-metre inextensible guide constraints.
+            expanded=np.empty((len(points),2*SEGMENTS+1,3),dtype=points.dtype)
+            expanded[:,::2]=points
+            expanded[:,1::2]=(points[:,:-1]+points[:,1:])*.5
+            points=expanded
         tangent=normalized(np.gradient(points,axis=1))
         axis=np.eye(3)[np.argmin(np.abs(tangent[:,0]),axis=1)]
         width=normalized(np.cross(tangent,axis[:,None]))
@@ -870,13 +880,40 @@ class Groom:
         angles=np.arange(FIBRES)*2*np.pi/FIBRES
         spread=np.where(self.facial,.0018,.0090)
         offsets=np.cos(angles)[None,:,None,None]*width[:,None]+np.sin(angles)[None,:,None,None]*depth[:,None]
-        t=np.linspace(0.,1.,SEGMENTS+1)
+        t=np.linspace(0.,1.,points.shape[1])
         bundle=points[:,None]+offsets*spread[:,None,None,None]*(np.sin(t*np.pi*.85)**.48)[None,None,:,None]
+        if self.style=='raw':
+            # Non-root fibres are independently constrained against the
+            # scalp; guide clearance alone is insufficient for a bundle.
+            free=bundle[:,:,1:]
+            free+=self.contact.correction(free.reshape(-1,3),.0035).reshape(free.shape)
+            floor=self.growth.head[2]-.45*self.scale
+            for _ in range(2):
+                chosen=free[...,2]>floor
+                free[chosen]+=self.contact.triangle_correction(free[chosen],.0035)
+                midpoints=(bundle[:,:,1:-1]+bundle[:,:,2:])*.5
+                selected=midpoints[...,2]>floor
+                correction=np.zeros_like(midpoints)
+                correction[selected]=self.contact.triangle_correction(midpoints[selected],.0035)
+                bundle[:,:,1:-1]+=correction*.5
+                bundle[:,:,2:]+=correction*.5
         circle=np.arange(3)*2*np.pi/3
         radius=np.where(self.facial,.00065,.00155)
         cross=np.cos(circle)[None,None,:,None]*width[:,:,None]+np.sin(circle)[None,None,:,None]*depth[:,:,None]
         cross*=radius[:,None,None,None]*(1-.73*t)[None,:,None,None]
-        return (bundle[:,:,:,None]+cross[:,None]).reshape(-1,3).astype('f4'),self.mesh_faces
+        strand_vertices=bundle[:,:,:,None]+cross[:,None]
+        if self.style=='raw':
+            # The radius of the rendered strand is part of the contact
+            # envelope. Apply the strongest contact impulse to its whole
+            # ring, preserving the cross-section and the rooted base.
+            rings=strand_vertices[:,:,1:]
+            for _ in range(6):
+                near=rings.mean(axis=3)[...,2]>floor
+                samples=rings[near]
+                correction=self.contact.triangle_correction(samples.reshape(-1,3),.001).reshape(samples.shape)
+                strongest=np.linalg.norm(correction,axis=-1).argmax(axis=-1)
+                rings[near]+=correction[np.arange(len(samples)),strongest,None,:]
+        return strand_vertices.reshape(-1,3).astype('f4'),self.mesh_faces
 
 
 def draw_style_icon(widget,context,style,adjusting=False):

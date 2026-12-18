@@ -26,7 +26,7 @@ Description: Standalone anatomy-based 3D character builder
  and native .blend export.
 CONTROL
 install -m 755 "$src/wallaby-char" "$pkg/usr/bin/"
-install -m 644 "$src/VERSION" "$src/app.py" "$src/engine.py" "$src/distribution.py" "$src/tissue_widget.py" "$src/chest_mesh.py" "$src/chest_physics.py" "$src/anatomy_join.py" "$src/viewport.py" "$src/motion.py" "$src/skin.py" "$src/hair.py" "$src/hair_format.py" "$src/blender_worker.py" "$pkg/usr/lib/wallaby-char/"
+install -m 644 "$src/VERSION" "$src/app.py" "$src/engine.py" "$src/distribution.py" "$src/tissue_widget.py" "$src/chest_mesh.py" "$src/chest_physics.py" "$src/anatomy_join.py" "$src/viewport.py" "$src/motion.py" "$src/skin.py" "$src/eyes.py" "$src/hair.py" "$src/hair_format.py" "$src/blender_worker.py" "$pkg/usr/lib/wallaby-char/"
 install -m 644 "$src/assets/female.npz" "$src/assets/male.npz" "$src/assets/studio.hdr" "$src/assets/chest_phantom.npz" "$pkg/usr/lib/wallaby-char/assets/"
 install -m 644 "$src"/assets/distribution-*.npz "$pkg/usr/lib/wallaby-char/assets/"
 install -m 644 "$src"/assets/menu-*.png "$pkg/usr/lib/wallaby-char/assets/"

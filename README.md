@@ -1,6 +1,6 @@
 # Wallaby Char
 
-Current development release: **0.2.22**. [Development DEB](https://github.com/bluesilent9/wallaby-char/raw/refs/heads/Development/dist/wallaby-char_0.2.22_all.deb).
+Current development release: **0.2.23**. [Development DEB](https://github.com/bluesilent9/wallaby-char/raw/refs/heads/Development/dist/wallaby-char_0.2.23_all.deb).
 
 Development builds are published on `Development`. The `Stable` branch is reserved for stable releases.
 
@@ -37,12 +37,12 @@ When hair is visible, the export also includes the groom bound to the head.
 The floating sidebar opens at 90% of the viewport height. Its side arrows
 cycle through available stages. Drag the title bar to move it, or drag either
 horizontal edge to resize it. Right-click the move icon to restore its
-default position and height. The editor remembers manual adjustments. The available stages are Anatomy, Skin, Hair and Poses. Anatomy opens Skin
+default position and height. The editor remembers manual adjustments. The available stages are Anatomy (1), Skin (2), Hair (3), Eyes (4) and Poses (7). Anatomy opens Skin
 with a solid light complexion and a live matcap preview. Generate Skin bakes
 mesh-aligned pigmentation and roughness and a packed rest-space microstructure
 texture for OpenGL and Blender/Cycles. The Anatomy
 Defaults button restores the selected sex's original configuration.
-After an anatomy build, Hair opens and the character starts in T-pose. Standing and Hands on hips
+After an anatomy build, Skin opens and the character starts in T-pose. Standing and Hands on hips
 are still poses. The two walks and two runs prepare one bounded loop in the
 background and interpolate samples at the display's frame rate in Simple View.
 The selected view mode continues to apply to still poses.
@@ -105,6 +105,7 @@ anatomy or standing-pose physics.
 The natural complexion slider spans pale to dark skin. All colours enables
 hue, saturation and brightness, starting from the selected natural tone.
 Unticking it returns to the default tone. Freckles can be enabled separately.
+Freckles cover the entire preview surface. The detailed bake varies distribution according to anatomical exposure and excludes non-skin regions. The freckle brush fills its footprint with small spots.
 The feature tools paint additional freckles, moles, scars, birthmarks,
 redness and blemishes on the surface. Off restores the normal orbit controls.
 A brush's diameter starts at 10 cm in model coordinates; Ctrl + scroll changes
@@ -114,6 +115,19 @@ Generate Skin controls the separate detailed procedural bake. These are syntheti
 materials with point-domain macro pigmentation and tiled fine texture, rather
 than scanned skin. The detailed material follows the rig and is packed into
 Blender export.
+
+## Eyes
+
+The Eyes stage provides common iris colours, a solid inverted complexion
+placeholder, and Generate Eyes for a separate procedural iris, pupil and sclera
+atlas. Eye, mouth and nail regions use anatomical surface labels from the source
+mesh and retain their appearance through skin baking and movement. The eye atlas
+is packed in Blender export. The viewport gear opens the same persistent render
+settings as the main menu.
+
+The skin freckle distribution follows [DermNet's description of ephelides](https://dermnetnz.org/topics/ephelis)
+and [the clinical review of sun-induced freckles](https://onlinelibrary.wiley.com/doi/10.1111/pcmr.12232).
+Iris detail follows the [anterior iris anatomy described by EyeWiki](https://eyewiki.aao.org/Basic_Histology_of_the_Eye_and_Accessory_Structures).
 
 ## Hair
 

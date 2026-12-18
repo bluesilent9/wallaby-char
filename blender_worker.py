@@ -21,6 +21,10 @@ with np.load(job['mesh']) as data:
     skin_rest=data['skin_rest'] if 'skin_rest' in data else None
     skin_detail=data['skin_detail'] if 'skin_detail' in data else None
     skin_mask=data['skin_mask'] if 'skin_mask' in data else None
+    preview_freckles=data['preview_freckles'] if 'preview_freckles' in data else None
+    material_coords=data['material_coordinates'] if 'material_coordinates' in data else None
+    material_regions=data['material_regions'] if 'material_regions' in data else None
+    eye_atlas=data['eye_atlas'] if 'eye_atlas' in data else None
     if mode=='export':
         uv=data['uv']
         weights=data['weights']
@@ -83,30 +87,6 @@ if skin is not None:
         links.new(base_socket,mixed.inputs[1])
         links.new(pigment_variation.outputs[0],mixed.inputs[2])
         base_socket=mixed.outputs[0]
-        if skin_mask is not None:
-            mask=mesh.attributes.new(name='Skin freckle coverage',type='FLOAT',domain='POINT')
-            mask.data.foreach_set('value',skin_mask)
-            field=nodes.new('ShaderNodeAttribute')
-            field.attribute_name=mask.name
-            freckle_scale=nodes.new('ShaderNodeVectorMath')
-            freckle_scale.operation='SCALE'
-            freckle_scale.inputs['Scale'].default_value=4.
-            links.new(reference.outputs['Vector'],freckle_scale.inputs[0])
-            dots=nodes.new('ShaderNodeTexImage')
-            dots.image=tile
-            dots.projection='BOX'
-            dots.projection_blend=.2
-            links.new(freckle_scale.outputs['Vector'],dots.inputs['Vector'])
-            coverage=nodes.new('ShaderNodeMath')
-            coverage.operation='MULTIPLY'
-            links.new(field.outputs['Fac'],coverage.inputs[0])
-            links.new(dots.outputs['Alpha'],coverage.inputs[1])
-            freckles=nodes.new('ShaderNodeMixRGB')
-            freckles.blend_type='MULTIPLY'
-            freckles.inputs[2].default_value=(.62,.50,.42,1.)
-            links.new(coverage.outputs[0],freckles.inputs[0])
-            links.new(base_socket,freckles.inputs[1])
-            base_socket=freckles.outputs[0]
         links.new(base_socket,shader.inputs['Base Color'])
         variation=nodes.new('ShaderNodeMapRange')
         variation.inputs['To Min'].default_value=-.06
@@ -126,6 +106,47 @@ if skin is not None:
         shader.inputs['Subsurface Weight'].default_value=.075
     else:
         bump=None
+    if preview_freckles is not None:
+        tile=bpy.data.images.new('Preview freckle pattern',preview_freckles.shape[1],preview_freckles.shape[0],alpha=True)
+        tile.colorspace_settings.name='Non-Color'
+        tile.alpha_mode='CHANNEL_PACKED'
+        tile.pixels.foreach_set(preview_freckles.ravel().astype('f4')/255)
+        tile.pack()
+    if skin_mask is not None and (skin_detail is not None or preview_freckles is not None):
+        mask=mesh.attributes.new(name='Skin freckle coverage',type='FLOAT',domain='POINT')
+        mask.data.foreach_set('value',skin_mask)
+        field=nodes.new('ShaderNodeAttribute')
+        field.attribute_name=mask.name
+        freckle_scale=nodes.new('ShaderNodeVectorMath')
+        freckle_scale.operation='SCALE'
+        freckle_scale.inputs['Scale'].default_value=4.
+        links.new(reference.outputs['Vector'],freckle_scale.inputs[0])
+        dots=nodes.new('ShaderNodeTexImage')
+        dots.image=tile
+        dots.projection='BOX'
+        dots.projection_blend=.2
+        links.new(freckle_scale.outputs['Vector'],dots.inputs['Vector'])
+        threshold=nodes.new('ShaderNodeMath')
+        threshold.operation='MULTIPLY_ADD'
+        links.new(field.outputs['Fac'],threshold.inputs[0])
+        threshold.inputs[1].default_value=-.92
+        threshold.inputs[2].default_value=1.
+        intensity=nodes.new('ShaderNodeMapRange')
+        intensity.interpolation_type='SMOOTHSTEP'
+        links.new(dots.outputs['Alpha'],intensity.inputs['Value'])
+        links.new(threshold.outputs[0],intensity.inputs['From Min'])
+        intensity.inputs['From Max'].default_value=1.
+        coverage=nodes.new('ShaderNodeMath')
+        coverage.operation='MULTIPLY'
+        links.new(field.outputs['Fac'],coverage.inputs[0])
+        links.new(intensity.outputs[0],coverage.inputs[1])
+        freckles=nodes.new('ShaderNodeMixRGB')
+        freckles.blend_type='MULTIPLY'
+        freckles.inputs[2].default_value=(.57,.40,.31,1.)
+        links.new(coverage.outputs[0],freckles.inputs[0])
+        links.new(base_socket,freckles.inputs[1])
+        base_socket=freckles.outputs[0]
+        links.new(base_socket,shader.inputs['Base Color'])
     if scalp is not None:
         atlas,coordinates=scalp
         roots=mesh.attributes.new(name='Scalp look coordinates',type='FLOAT_VECTOR',domain='POINT')
@@ -191,6 +212,39 @@ if skin is not None:
         links.new(channels.outputs['Green'],roughness.inputs[2])
         links.new(roughness.outputs[0],shader.inputs['Roughness'])
 mesh.materials.append(mat)
+if material_coords is not None and material_regions is not None:
+    coordinate=mesh.attributes.new(name='Eye projection',type='FLOAT_VECTOR',domain='POINT')
+    coordinate.data.foreach_set('vector',material_coords.ravel())
+    solid=bpy.data.materials.new('Inverted complexion · mouth and nails')
+    solid.use_nodes=True
+    nodes,links=solid.node_tree.nodes,solid.node_tree.links
+    surface=nodes.get('Principled BSDF')
+    pigment=nodes.new('ShaderNodeVertexColor')
+    pigment.layer_name='Skin texture'
+    links.new(pigment.outputs['Color'],surface.inputs['Base Color'])
+    surface.inputs['Roughness'].default_value=.48
+    mesh.materials.append(solid)
+    eye=solid.copy()
+    eye.name='Eyes · unset' if eye_atlas is None else 'Eyes · procedural'
+    mesh.materials.append(eye)
+    if eye_atlas is not None:
+        image=bpy.data.images.new('Wallaby eye material',eye_atlas.shape[1],eye_atlas.shape[0],alpha=True)
+        image.pixels.foreach_set(eye_atlas.ravel().astype('f4')/255)
+        image.pack()
+        nodes,links=eye.node_tree.nodes,eye.node_tree.links
+        uv=nodes.new('ShaderNodeAttribute')
+        uv.attribute_name=coordinate.name
+        texture=nodes.new('ShaderNodeTexImage')
+        texture.image=image
+        texture.extension='EXTEND'
+        links.new(uv.outputs['Vector'],texture.inputs['Vector'])
+        surface=nodes.get('Principled BSDF')
+        links.new(texture.outputs['Color'],surface.inputs['Base Color'])
+        surface.inputs['Roughness'].default_value=.20
+    indices=np.zeros(len(faces),dtype='i4')
+    indices[np.isin(material_regions,(7,8,9,10))]=1
+    indices[np.isin(material_regions,(3,4,5,6))]=2
+    mesh.polygons.foreach_set('material_index',indices)
 if mode=='export':
     skeleton=bpy.data.armatures.new('Wallaby rig')
     rig=bpy.data.objects.new('Wallaby rig',skeleton)
